@@ -1,0 +1,6 @@
+{
+  "name": "Codexia",
+  "description": "A responsive worldbuilding wiki with real-time Firestore cloud sync, rich WYSIWYG block editor, internal wiki linking, and a full-wiki Gemini AI co-writer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

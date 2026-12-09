@@ -1,0 +1,3264 @@
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { EditorContent, useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
+import Table from '@tiptap/extension-table';
+import TableRow from '@tiptap/extension-table-row';
+import Placeholder from '@tiptap/extension-placeholder';
+import TextAlign from '@tiptap/extension-text-align';
+import Underline from '@tiptap/extension-underline';
+import Highlight from '@tiptap/extension-highlight';
+import Color from '@tiptap/extension-color';
+import TextStyle from '@tiptap/extension-text-style';
+import { DOMSerializer } from '@tiptap/pm/model';
+import * as Y from 'yjs';
+import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
+  Bold,
+  Bookmark,
+  BookmarkPlus,
+  Check,
+  ChevronDown,
+  Clock,
+  Code,
+  Columns3,
+  Copy,
+  Cpu,
+  Film,
+  Heading1,
+  Heading2,
+  Heading3,
+  Highlighter,
+  Image as ImageIcon,
+  IndentDecrease,
+  IndentIncrease,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  Loader2,
+  Merge,
+  MessageSquareQuote,
+  Minus,
+  Plus,
+  Redo2,
+  RotateCcw,
+  Rows3,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Split,
+  Strikethrough,
+  Subscript as SubscriptIcon,
+  Superscript as SuperscriptIcon,
+  Table as TableIcon,
+  Trash2,
+  Underline as UnderlineIcon,
+  Undo2,
+  X,
+} from 'lucide-react';
+import {
+  applyTableHeaderColor,
+  CalloutExtension,
+  FontFamilyExtension,
+  FontSizeExtension,
+  getActiveTableHeaderColor,
+  IndentExtension,
+  SpacingExtension,
+  StyledTableCell,
+  StyledTableHeader,
+  SubscriptExtension,
+  SuperscriptExtension,
+  WikiImageExtension,
+  WikiLinkExtension,
+  WikiVideoExtension,
+} from './tiptapExtensions';
+import { MediaInsertModal, type MediaInsertPayload } from './MediaInsertModal';
+import { SnippetModal, type SnippetDraft } from './SnippetModal';
+import {
+  deleteAiInlineHistoryEntryRemote,
+  fetchAiHistory,
+  requestAiInlineRewrite,
+} from '../../lib/geminiClient';
+import {
+  CodexiaDocProvider,
+  sanitizeCollaboratorColor,
+  sanitizeCollaboratorName,
+  type CollaboratorIdentity,
+} from '../../lib/collabClient';
+import { fetchLocalPage, getSessionToken, uploadLocalMedia } from '../../lib/storageService';
+import {
+  STYLE_LINE_HEIGHT_OPTIONS,
+  STYLE_PARAGRAPH_SPACING_OPTIONS,
+} from '../../lib/pageStyleUtils';
+import {
+  detectRequestedHeaderColor,
+  extractPlainText,
+  formatRelativeTime,
+  getBacklinks,
+  markdownToRichHtml,
+  sanitizeWikiHtml,
+} from '../../lib/wikiUtils';
+import { ContextPagesSelector } from '../ContextPagesSelector';
+import {
+  TABLE_HEADER_PRESETS,
+  type ActiveAiConfigInfo,
+  type AiInlineHistoryEntry,
+  type InlineDiffPreview,
+  type PageStyleSet,
+  type StyleSlotKey,
+  type WikiPage,
+  type WikiSnippet,
+} from '../../types/wiki';
+
+export interface WikiEditorHandle {
+  insertRichHtmlAtCursor: (html: string) => void;
+  insertRichHtmlAtEnd: (html: string) => void;
+  replaceAllContent: (html: string) => void;
+  focusEditor: () => void;
+}
+
+interface WikiEditorProps {
+  page: WikiPage;
+  allPages: WikiPage[];
+  activeStyleSet: PageStyleSet;
+  editable: boolean;
+  collaborator: CollaboratorIdentity;
+  useFullWikiContext: boolean;
+  pinnedContextPageIds?: string[];
+  onChangePinnedContextPageIds?: (ids: string[]) => void;
+  aiModel?: string;
+  aiInfo?: ActiveAiConfigInfo | null;
+  selectedAiModel?: string | null;
+  onChangeAiModel?: (model: string | null) => void;
+  onContentChange: (html: string) => void;
+  onNavigatePage: (pageId: string) => void;
+  onQuickCreateLinkedPage: (title: string) => Promise<WikiPage | null>;
+  onSnapshotBeforeRewrite: (summary: string) => void;
+  onOpenStyleManager: () => void;
+  onRequestEdit?: () => void;
+  snippets: WikiSnippet[];
+  onSaveSnippet: (input: {
+    id?: string;
+    name: string;
+    description?: string;
+    contentHtml: string;
+  }) => Promise<void>;
+  onDeleteSnippet: (snippetId: string) => Promise<void>;
+}
+
+function renderRemoteCursor(user: { name?: string; color?: string }): HTMLElement {
+  const safeColor = sanitizeCollaboratorColor(user?.color || '#1a73e8');
+  const safeName = sanitizeCollaboratorName(user?.name || 'Author');
+
+  const cursor = document.createElement('span');
+  cursor.classList.add('collaboration-cursor__caret');
+  cursor.style.borderColor = safeColor;
+
+  const label = document.createElement('div');
+  label.classList.add('collaboration-cursor__label');
+  label.style.backgroundColor = safeColor;
+  label.appendChild(document.createTextNode(safeName));
+  cursor.appendChild(label);
+  return cursor;
+}
+
+interface FloatingPos {
+  top: number;
+  left: number;
+}
+
+interface TriggerMenuState {
+  type: 'slash' | 'wikilink';
+  query: string;
+  rangeFrom: number;
+  rangeTo: number;
+  pos: FloatingPos;
+}
+
+interface SlashCommandItem {
+  id: string;
+  label: string;
+  description: string;
+  keywords: string;
+  icon: React.ReactNode;
+  run: (editor: NonNullable<ReturnType<typeof useEditor>>) => void;
+}
+
+const QUICK_AI_PROMPTS = [
+  'Expand with rich lore details',
+  'Turn into a blue-header comparison table',
+  'Tighten and polish prose',
+  'Convert into structured bullet points',
+];
+
+const QUICK_AI_CURSOR_PROMPTS = [
+  'Draft a lore section continuing this page',
+  'Create a blue-header comparison table',
+  'Write a callout box with a local rumor or secret',
+  'Add a bulleted timeline of key events',
+];
+
+type RibbonMenuKey = 'style' | 'font' | 'size' | 'color' | 'highlight' | 'spacing' | 'snippets' | null;
+
+type StylePresetId =
+  | 'normal'
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'h4'
+  | 'quote'
+  | 'callout'
+  | 'code';
+
+const STYLE_PRESETS: Array<{
+  id: StylePresetId;
+  label: string;
+  previewClass: string;
+}> = [
+  { id: 'normal', label: 'Normal', previewClass: 'text-xs font-normal' },
+  { id: 'h1', label: 'Heading 1', previewClass: 'font-display text-lg font-semibold' },
+  { id: 'h2', label: 'Heading 2', previewClass: 'font-display text-base font-semibold' },
+  { id: 'h3', label: 'Heading 3', previewClass: 'text-sm font-semibold' },
+  { id: 'h4', label: 'Heading 4', previewClass: 'text-[11px] font-bold uppercase tracking-wider' },
+  { id: 'quote', label: 'Quote', previewClass: 'text-xs italic opacity-80 border-l-2 border-[var(--cx-accent)] pl-2' },
+  { id: 'callout', label: 'Callout Box', previewClass: 'text-xs font-medium px-1.5 py-0.5 rounded border cx-border cx-surface' },
+  { id: 'code', label: 'Code Block', previewClass: 'font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-100' },
+];
+
+const FONT_FAMILY_OPTIONS: Array<{ label: string; value: string; cssFamily?: string }> = [
+  { label: 'Default', value: '' },
+  { label: 'Sans Serif', value: 'Plus Jakarta Sans, sans-serif', cssFamily: '"Plus Jakarta Sans", sans-serif' },
+  { label: 'Editorial Serif', value: 'Fraunces, Georgia, serif', cssFamily: '"Fraunces", Georgia, serif' },
+  { label: 'Classic Serif', value: 'Georgia, Cambria, Times New Roman, serif', cssFamily: 'Georgia, Cambria, serif' },
+  { label: 'Book Antiqua', value: 'Palatino Linotype, Book Antiqua, Palatino, serif', cssFamily: '"Palatino Linotype", Palatino, serif' },
+  { label: 'Humanist Sans', value: 'Trebuchet MS, Segoe UI, sans-serif', cssFamily: '"Trebuchet MS", sans-serif' },
+  { label: 'Monospace', value: 'JetBrains Mono, ui-monospace, monospace', cssFamily: '"JetBrains Mono", monospace' },
+];
+
+const FONT_SIZE_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: 'Auto', value: '' },
+  { label: '10', value: '10px' },
+  { label: '12', value: '12px' },
+  { label: '14', value: '14px' },
+  { label: '16', value: '16px' },
+  { label: '18', value: '18px' },
+  { label: '20', value: '20px' },
+  { label: '24', value: '24px' },
+  { label: '28', value: '28px' },
+  { label: '32', value: '32px' },
+  { label: '36', value: '36px' },
+  { label: '48', value: '48px' },
+];
+
+const TEXT_COLOR_SWATCHES = [
+  { label: 'Ink Black', value: '#0f172a' },
+  { label: 'Slate', value: '#475569' },
+  { label: 'Silver', value: '#94a3b8' },
+  { label: 'Pure White', value: '#ffffff' },
+  { label: 'Crimson', value: '#dc2626' },
+  { label: 'Coral', value: '#f87171' },
+  { label: 'Amber', value: '#d97706' },
+  { label: 'Gold', value: '#facc15' },
+  { label: 'Emerald', value: '#059669' },
+  { label: 'Mint', value: '#34d399' },
+  { label: 'Teal', value: '#0d9488' },
+  { label: 'Sky', value: '#38bdf8' },
+  { label: 'Royal Blue', value: '#1a73e8' },
+  { label: 'Indigo', value: '#6366f1' },
+  { label: 'Purple', value: '#9333ea' },
+  { label: 'Rose', value: '#e11d48' },
+];
+
+const HIGHLIGHT_COLOR_SWATCHES = [
+  { label: 'Sun Yellow', value: '#fef08a' },
+  { label: 'Mint', value: '#bbf7d0' },
+  { label: 'Sky Blue', value: '#bae6fd' },
+  { label: 'Soft Rose', value: '#fecdd3' },
+  { label: 'Lavender', value: '#e9d5ff' },
+  { label: 'Warm Peach', value: '#fed7aa' },
+  { label: 'Gold Tint (Dark-friendly)', value: 'rgba(234, 179, 8, 0.32)' },
+  { label: 'Emerald Tint (Dark-friendly)', value: 'rgba(16, 185, 129, 0.30)' },
+  { label: 'Blue Tint (Dark-friendly)', value: 'rgba(59, 130, 246, 0.32)' },
+  { label: 'Rose Tint (Dark-friendly)', value: 'rgba(244, 63, 94, 0.30)' },
+  { label: 'Violet Tint (Dark-friendly)', value: 'rgba(168, 85, 247, 0.32)' },
+  { label: 'Slate Tint', value: 'rgba(148, 163, 184, 0.32)' },
+];
+
+export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function WikiEditor(
+  {
+    page,
+    allPages,
+    activeStyleSet,
+    editable,
+    collaborator,
+    useFullWikiContext,
+    pinnedContextPageIds = [],
+    onChangePinnedContextPageIds,
+    aiModel,
+    aiInfo,
+    selectedAiModel,
+    onChangeAiModel,
+    onContentChange,
+    onNavigatePage,
+    onQuickCreateLinkedPage,
+    onSnapshotBeforeRewrite,
+    onOpenStyleManager,
+    onRequestEdit,
+    snippets,
+    onSaveSnippet,
+    onDeleteSnippet,
+  },
+  ref
+) {
+  const availableAiModels = aiInfo?.availableModels || [];
+  const validSelectedAiModel =
+    selectedAiModel && availableAiModels.some((m) => m.id === selectedAiModel)
+      ? selectedAiModel
+      : null;
+  const effectiveAiModel = validSelectedAiModel || aiInfo?.model || aiModel || undefined;
+  const defaultAiModelDisplay =
+    availableAiModels.find((m) => m.id === aiInfo?.model)?.label ||
+    aiInfo?.model ||
+    'Configured';
+  const containerRef = useRef<HTMLDivElement>(null);
+  const ribbonRef = useRef<HTMLDivElement>(null);
+  const initialHtmlRef = useRef<string>(page.contentHtml);
+  const lastCursorPosRef = useRef<{ from: number; to: number } | null>(null);
+  const openInlineAskRef = useRef<(ed?: NonNullable<ReturnType<typeof useEditor>>) => void>(() => {});
+  const openMediaDialogRef = useRef<(kind: 'image' | 'video') => void>(() => {});
+  const openSnippetManagerRef = useRef<() => void>(() => {});
+  const insertSnippetRef = useRef<
+    (snippet: WikiSnippet, edOverride?: NonNullable<ReturnType<typeof useEditor>>) => void
+  >(() => {});
+  const handleMediaFilesUploadRef = useRef<(files: File[], dropPos?: number) => Promise<void>>(
+    async () => {}
+  );
+  const onContentChangeRef = useRef(onContentChange);
+  onContentChangeRef.current = onContentChange;
+
+  const isSeedingRef = useRef(false);
+  const localEditPendingRef = useRef(false);
+  const seedHandlerRef = useRef<(shouldSeed: boolean) => void>(() => {});
+
+  const ydoc = useMemo(() => new Y.Doc(), [page.id]);
+  const collabProvider = useMemo(
+    () =>
+      new CodexiaDocProvider({
+        pageId: page.id,
+        ydoc,
+        getToken: getSessionToken,
+        onSeedDecision: (shouldSeed) => seedHandlerRef.current(shouldSeed),
+      }),
+    [page.id, ydoc]
+  );
+
+  const [inTable, setInTable] = useState(false);
+  const [activeHeaderBg, setActiveHeaderBg] = useState('#1a73e8');
+  const [openRibbonMenu, setOpenRibbonMenu] = useState<RibbonMenuKey>(null);
+  const [snippetMenuFilter, setSnippetMenuFilter] = useState('');
+  const [snippetModalState, setSnippetModalState] = useState<{
+    open: boolean;
+    initialView: 'save' | 'manage';
+    initialDraft: SnippetDraft | null;
+  }>({ open: false, initialView: 'manage', initialDraft: null });
+  const [selectionBarPos, setSelectionBarPos] = useState<FloatingPos | null>(null);
+  const [triggerMenu, setTriggerMenu] = useState<TriggerMenuState | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [mediaDialogKind, setMediaDialogKind] = useState<'image' | 'video' | null>(null);
+  const [mediaUploadStatus, setMediaUploadStatus] = useState<{
+    kind: 'uploading' | 'error';
+    message: string;
+  } | null>(null);
+
+  // Inline "Ask AI" state (supports both selected text rewrite and cursor-position drafting)
+  const [inlinePromptOpen, setInlinePromptOpen] = useState(false);
+  const [inlineSelectionRange, setInlineSelectionRange] = useState<{
+    from: number;
+    to: number;
+    text: string;
+    surroundingContext: string;
+    mode: 'selection' | 'cursor';
+  } | null>(null);
+  const [inlineInstruction, setInlineInstruction] = useState('');
+  const [inlineLoading, setInlineLoading] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const [diffPreview, setDiffPreview] = useState<InlineDiffPreview | null>(null);
+
+  // Inline Ask AI history browser state
+  const [inlineHistoryOpen, setInlineHistoryOpen] = useState(false);
+  const [inlineHistoryAllPages, setInlineHistoryAllPages] = useState(false);
+  const [inlineHistoryEntries, setInlineHistoryEntries] = useState<AiInlineHistoryEntry[]>([]);
+  const [inlineHistoryLoading, setInlineHistoryLoading] = useState(false);
+  const [expandedInlineHistId, setExpandedInlineHistId] = useState<string | null>(null);
+  const [copiedInlineHistId, setCopiedInlineHistId] = useState<string | null>(null);
+
+  openMediaDialogRef.current = (kind) => setMediaDialogKind(kind);
+
+  const loadInlineHistory = useCallback(
+    async (allPagesScope: boolean) => {
+      setInlineHistoryLoading(true);
+      try {
+        const data = await fetchAiHistory(allPagesScope ? undefined : page.id);
+        setInlineHistoryEntries(data.inlineEntries);
+      } catch {
+        // Non-fatal
+      } finally {
+        setInlineHistoryLoading(false);
+      }
+    },
+    [page.id]
+  );
+
+  useEffect(() => {
+    if (inlinePromptOpen && inlineHistoryOpen) {
+      void loadInlineHistory(inlineHistoryAllPages);
+    }
+  }, [inlinePromptOpen, inlineHistoryOpen, inlineHistoryAllPages, loadInlineHistory]);
+
+  const slashCommands = useMemo<SlashCommandItem[]>(
+    () => [
+      {
+        id: 'ask-ai',
+        label: 'Ask AI',
+        description: 'Draft lore, tables, or sections right at your cursor',
+        keywords: 'ai ask gemini co-writer write draft generate prompt',
+        icon: <Sparkles className="w-4 h-4 text-[var(--cx-accent)]" />,
+        run: (ed) => openInlineAskRef.current(ed),
+      },
+      ...snippets.map((snippet) => ({
+        id: `snippet:${snippet.id}`,
+        label: snippet.name,
+        description: snippet.description
+          ? `Snippet · ${snippet.description}`
+          : snippet.plainText
+            ? `Snippet · ${snippet.plainText}`
+            : 'Insert saved snippet',
+        keywords: `snippet template reuse ${snippet.name.toLowerCase()} ${(snippet.description || '').toLowerCase()}`,
+        icon: <Bookmark className="w-4 h-4 text-[var(--cx-accent)]" />,
+        run: (ed: NonNullable<ReturnType<typeof useEditor>>) =>
+          insertSnippetRef.current(snippet, ed),
+      })),
+      {
+        id: 'manage-snippets',
+        label: 'Browse / Manage Snippets',
+        description: 'View, rename, or insert reusable text and block snippets',
+        keywords: 'snippet snippets template templates library reuse manage saved',
+        icon: <BookmarkPlus className="w-4 h-4" />,
+        run: () => openSnippetManagerRef.current(),
+      },
+      {
+        id: 'h1',
+        label: 'Heading 1',
+        description: 'Large section title',
+        keywords: 'h1 heading title large',
+        icon: <Heading1 className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleHeading({ level: 1 }).run(),
+      },
+      {
+        id: 'h2',
+        label: 'Heading 2',
+        description: 'Subsection heading with rule',
+        keywords: 'h2 heading subheading section',
+        icon: <Heading2 className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleHeading({ level: 2 }).run(),
+      },
+      {
+        id: 'h3',
+        label: 'Heading 3',
+        description: 'Compact minor heading',
+        keywords: 'h3 heading small',
+        icon: <Heading3 className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run(),
+      },
+      {
+        id: 'image',
+        label: 'Image',
+        description: 'Upload a picture/map or embed from URL',
+        keywords: 'image picture photo map art illustration png jpg webp gif media',
+        icon: <ImageIcon className="w-4 h-4" />,
+        run: () => openMediaDialogRef.current('image'),
+      },
+      {
+        id: 'video',
+        label: 'Video',
+        description: 'Upload a video clip or embed YouTube / Vimeo',
+        keywords: 'video movie clip mp4 webm youtube vimeo embed media',
+        icon: <Film className="w-4 h-4" />,
+        run: () => openMediaDialogRef.current('video'),
+      },
+      {
+        id: 'callout',
+        label: 'Callout Box',
+        description: 'Highlighted lore note or sidebar box',
+        keywords: 'callout note box lore quote tip',
+        icon: <MessageSquareQuote className="w-4 h-4" />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'callout',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Lore Note: ' }] }],
+            })
+            .run(),
+      },
+      {
+        id: 'table',
+        label: 'Styled Table',
+        description: '3×3 table with royal-blue header row',
+        keywords: 'table grid matrix chart columns rows blue',
+        icon: <TableIcon className="w-4 h-4" />,
+        run: (ed) => {
+          ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+          applyTableHeaderColor(ed, '#1a73e8');
+        },
+      },
+      {
+        id: 'bullet',
+        label: 'Bullet List',
+        description: 'Unordered list of lore points',
+        keywords: 'bullet list ul points',
+        icon: <List className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleBulletList().run(),
+      },
+      {
+        id: 'ordered',
+        label: 'Numbered List',
+        description: 'Sequential steps or timeline entries',
+        keywords: 'numbered ordered ol list steps',
+        icon: <ListOrdered className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleOrderedList().run(),
+      },
+      {
+        id: 'divider',
+        label: 'Divider',
+        description: 'Subtle horizontal section line',
+        keywords: 'divider hr line separator rule',
+        icon: <Minus className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().setHorizontalRule().run(),
+      },
+      {
+        id: 'code',
+        label: 'Code / Formula Block',
+        description: 'Monospace block for mechanics or stats',
+        keywords: 'code block monospace formula rules',
+        icon: <Code className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleCodeBlock().run(),
+      },
+    ],
+    [snippets]
+  );
+
+  const editor = useEditor({
+    editable,
+    extensions: [
+      StarterKit.configure({
+        history: false,
+        heading: { levels: [1, 2, 3, 4] },
+      }),
+      Collaboration.configure({
+        document: ydoc,
+      }),
+      CollaborationCursor.configure({
+        provider: collabProvider,
+        user: {
+          name: collaborator.name,
+          color: collaborator.color,
+        },
+        render: renderRemoteCursor,
+      }),
+      Underline,
+      SubscriptExtension,
+      SuperscriptExtension,
+      Highlight.configure({ multicolor: true }),
+      TextStyle,
+      Color,
+      FontFamilyExtension,
+      FontSizeExtension,
+      TextAlign.configure({
+        types: ['heading', 'paragraph', 'tableCell', 'tableHeader'],
+      }),
+      IndentExtension,
+      SpacingExtension,
+      Table.configure({
+        resizable: true,
+      }),
+      TableRow,
+      StyledTableHeader,
+      StyledTableCell,
+      CalloutExtension,
+      WikiImageExtension,
+      WikiVideoExtension,
+      WikiLinkExtension,
+      Placeholder.configure({
+        placeholder: 'Write lore here… Type "/" for Ask AI & blocks, or "[[" to link any wiki page.',
+      }),
+    ],
+    onUpdate: ({ editor: ed }) => {
+      lastCursorPosRef.current = {
+        from: ed.state.selection.from,
+        to: ed.state.selection.to,
+      };
+      if (localEditPendingRef.current) {
+        localEditPendingRef.current = false;
+        onContentChangeRef.current(ed.getHTML());
+      }
+      detectTriggers(ed);
+    },
+    onSelectionUpdate: ({ editor: ed }) => {
+      lastCursorPosRef.current = {
+        from: ed.state.selection.from,
+        to: ed.state.selection.to,
+      };
+      updateContextualUi(ed);
+      detectTriggers(ed);
+    },
+    editorProps: {
+      handleClick: (_view, _pos, event) => {
+        const target = event.target as HTMLElement | null;
+        const linkEl = target?.closest?.('[data-wiki-link]') as HTMLElement | null;
+        if (linkEl) {
+          const targetPageId = linkEl.getAttribute('data-page-id');
+          if (targetPageId) {
+            event.preventDefault();
+            onNavigatePage(targetPageId);
+            return true;
+          }
+        }
+        return false;
+      },
+      handleDrop: (view, event, _slice, moved) => {
+        if (moved || !view.editable) return false;
+        const files = Array.from(event.dataTransfer?.files || []).filter((file) =>
+          file.type.startsWith('image/') ||
+          file.type.startsWith('video/') ||
+          /\.(png|jpe?g|gif|webp|mp4|webm|mov|m4v|ogv)$/i.test(file.name)
+        );
+        if (files.length === 0) return false;
+        event.preventDefault();
+        const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        void handleMediaFilesUploadRef.current(files, coords?.pos);
+        return true;
+      },
+      handlePaste: (view, event) => {
+        if (!view.editable) return false;
+        const files = Array.from(event.clipboardData?.files || []).filter((file) =>
+          file.type.startsWith('image/') ||
+          file.type.startsWith('video/') ||
+          /\.(png|jpe?g|gif|webp|mp4|webm|mov|m4v|ogv)$/i.test(file.name)
+        );
+        if (files.length === 0) return false;
+        event.preventDefault();
+        void handleMediaFilesUploadRef.current(files);
+        return true;
+      },
+    },
+  });
+
+  const getRelativeCoords = useCallback(
+    (pos: number): FloatingPos | null => {
+      if (!editor || !containerRef.current) return null;
+      try {
+        const coords = editor.view.coordsAtPos(pos);
+        const rect = containerRef.current.getBoundingClientRect();
+        return {
+          top: coords.bottom - rect.top + 8,
+          left: Math.max(8, Math.min(rect.width - 280, coords.left - rect.left)),
+        };
+      } catch {
+        return null;
+      }
+    },
+    [editor]
+  );
+
+  const updateContextualUi = useCallback(
+    (ed: NonNullable<ReturnType<typeof useEditor>>) => {
+      if (!ed.isEditable) {
+        setInTable(false);
+        setSelectionBarPos(null);
+        return;
+      }
+
+      const tableActive = ed.isActive('table');
+      setInTable(tableActive);
+      if (tableActive) {
+        setActiveHeaderBg(getActiveTableHeaderColor(ed));
+      }
+
+      const { from, to, empty } = ed.state.selection;
+      if (!empty && to - from > 0 && containerRef.current) {
+        const selectedText = ed.state.doc.textBetween(from, to, ' ').trim();
+        if (selectedText.length > 0) {
+          try {
+            const startCoords = ed.view.coordsAtPos(from);
+            const endCoords = ed.view.coordsAtPos(to);
+            const rect = containerRef.current.getBoundingClientRect();
+            const centerX = (startCoords.left + endCoords.right) / 2 - rect.left;
+            const topY = Math.min(startCoords.top, endCoords.top) - rect.top - 52;
+            setSelectionBarPos({
+              top: Math.max(8, topY),
+              left: Math.max(12, Math.min(rect.width - 500, centerX - 240)),
+            });
+            return;
+          } catch {
+            // fallback hide
+          }
+        }
+      }
+      if (!inlinePromptOpen) {
+        setSelectionBarPos(null);
+      }
+    },
+    [inlinePromptOpen]
+  );
+
+  const detectTriggers = useCallback(
+    (ed: NonNullable<ReturnType<typeof useEditor>>) => {
+      if (!ed.isEditable) {
+        setTriggerMenu(null);
+        return;
+      }
+      const { selection } = ed.state;
+      if (!selection.empty) {
+        setTriggerMenu(null);
+        return;
+      }
+      const { $from } = selection;
+      const parentText = $from.parent.textBetween(0, $from.parentOffset, '\uFFFC', '\uFFFC');
+
+      // Check `[[` internal wiki link trigger first
+      const wikiMatch = parentText.match(/\[\[([^\[\]\n]{0,60})$/);
+      if (wikiMatch) {
+        const query = wikiMatch[1];
+        const rangeFrom = selection.from - wikiMatch[0].length;
+        const pos = getRelativeCoords(selection.from);
+        if (pos) {
+          setTriggerMenu({
+            type: 'wikilink',
+            query,
+            rangeFrom,
+            rangeTo: selection.from,
+            pos,
+          });
+          setSelectedIndex(0);
+          return;
+        }
+      }
+
+      // Check `/` slash command trigger (start of block or after space)
+      const slashMatch = parentText.match(/(?:^|\s)\/([a-zA-Z0-9 ]{0,24})$/);
+      if (slashMatch) {
+        const query = slashMatch[1];
+        const slashTokenLen = query.length + 1;
+        const rangeFrom = selection.from - slashTokenLen;
+        const pos = getRelativeCoords(selection.from);
+        if (pos) {
+          setTriggerMenu({
+            type: 'slash',
+            query,
+            rangeFrom,
+            rangeTo: selection.from,
+            pos,
+          });
+          setSelectedIndex(0);
+          return;
+        }
+      }
+
+      setTriggerMenu(null);
+    },
+    [getRelativeCoords]
+  );
+
+  // Connect Yjs collaboration provider and coordinate single-leader seeding from disk HTML
+  useEffect(() => {
+    if (!editor) return;
+    let cancelled = false;
+
+    seedHandlerRef.current = (shouldSeed: boolean) => {
+      if (!shouldSeed) return;
+      const runSeed = async () => {
+        let html = initialHtmlRef.current || '';
+        try {
+          const fresh = await fetchLocalPage(page.id);
+          if (fresh && typeof fresh.contentHtml === 'string') {
+            html = fresh.contentHtml;
+          }
+        } catch {
+          // Fall back to cached page HTML if offline
+        }
+        if (cancelled || editor.isDestroyed) return;
+        const fragment = ydoc.getXmlFragment('default');
+        if (fragment.length === 0) {
+          const trimmed = html.trim();
+          const hasRealContent = trimmed.length > 0 && trimmed !== '<p></p>';
+          if (hasRealContent) {
+            isSeedingRef.current = true;
+            try {
+              editor.commands.setContent(trimmed, false);
+            } finally {
+              isSeedingRef.current = false;
+            }
+          }
+          collabProvider.notifySeedComplete();
+        }
+      };
+      void runSeed();
+    };
+
+    const trackLocalEdits = (_update: Uint8Array, origin: unknown) => {
+      if (origin !== collabProvider && !isSeedingRef.current) {
+        localEditPendingRef.current = true;
+      }
+    };
+
+    ydoc.on('update', trackLocalEdits);
+    collabProvider.start();
+
+    return () => {
+      cancelled = true;
+      ydoc.off('update', trackLocalEdits);
+      collabProvider.stop();
+    };
+  }, [editor, page.id, ydoc, collabProvider]);
+
+  // Broadcast live collaborator display name & cursor color updates
+  useEffect(() => {
+    if (!editor) return;
+    editor.commands.updateUser({
+      name: collaborator.name,
+      color: collaborator.color,
+    });
+  }, [editor, collaborator.name, collaborator.color]);
+
+  // Close open ribbon dropdowns on outside click or Escape
+  useEffect(() => {
+    if (!openRibbonMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (ribbonRef.current && !ribbonRef.current.contains(e.target as Node)) {
+        setOpenRibbonMenu(null);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenRibbonMenu(null);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [openRibbonMenu]);
+
+  // Clear snippet dropdown filter when closing
+  useEffect(() => {
+    if (openRibbonMenu !== 'snippets') {
+      setSnippetMenuFilter('');
+    }
+  }, [openRibbonMenu]);
+
+  // Sync TipTap editable state with View Only vs Edit Mode
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (editor.isEditable !== editable) {
+      editor.setEditable(editable, false);
+    }
+    if (!editable) {
+      setInTable(false);
+      setOpenRibbonMenu(null);
+      setSelectionBarPos(null);
+      setTriggerMenu(null);
+      setInlinePromptOpen(false);
+      setInlineHistoryOpen(false);
+      setDiffPreview(null);
+      setInlineError(null);
+      setMediaDialogKind(null);
+      setSnippetModalState((prev) => ({ ...prev, open: false }));
+    }
+  }, [editor, editable]);
+
+  handleMediaFilesUploadRef.current = async (files: File[], dropPos?: number) => {
+    if (!editor || editor.isDestroyed || !editor.isEditable || files.length === 0) return;
+    setMediaUploadStatus({
+      kind: 'uploading',
+      message: files.length === 1 ? `Uploading ${files[0].name}…` : `Uploading ${files.length} media files…`,
+    });
+    try {
+      let targetPos = dropPos;
+      for (const file of files) {
+        const uploaded = await uploadLocalMedia(file);
+        if (editor.isDestroyed) return;
+        const chain = editor.chain().focus();
+        if (typeof targetPos === 'number') {
+          const clamped = Math.max(0, Math.min(targetPos, editor.state.doc.content.size));
+          chain.setTextSelection(clamped);
+          targetPos = undefined;
+        }
+        if (uploaded.kind === 'image') {
+          chain.setWikiImage({ src: uploaded.url, width: '100%', align: 'center' }).run();
+        } else {
+          chain
+            .setWikiVideo({ src: uploaded.url, embedType: 'file', width: '100%', align: 'center' })
+            .run();
+        }
+      }
+      setMediaUploadStatus(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Media upload failed.';
+      setMediaUploadStatus({ kind: 'error', message: msg });
+      window.setTimeout(() => {
+        setMediaUploadStatus((curr) => (curr?.message === msg ? null : curr));
+      }, 5000);
+    }
+  };
+
+  const handleInsertMediaFromDialog = useCallback(
+    (payload: MediaInsertPayload) => {
+      if (!editor || editor.isDestroyed) return;
+      if (!editor.isEditable) editor.setEditable(true, false);
+      const saved = lastCursorPosRef.current;
+      const chain = editor.chain().focus();
+      if (saved) {
+        const clamped = Math.max(0, Math.min(saved.to, editor.state.doc.content.size));
+        chain.setTextSelection(clamped);
+      }
+      if (payload.kind === 'image') {
+        chain
+          .setWikiImage({
+            src: payload.src,
+            alt: payload.alt,
+            caption: payload.caption,
+            width: payload.width,
+            align: payload.align,
+          })
+          .run();
+      } else {
+        chain
+          .setWikiVideo({
+            src: payload.src,
+            embedType: payload.embedType,
+            caption: payload.caption,
+            width: payload.width,
+            align: payload.align,
+          })
+          .run();
+      }
+    },
+    [editor]
+  );
+
+  const captureCurrentSelection = useCallback(() => {
+    if (!editor || editor.isDestroyed) return null;
+    const { selection } = editor.state;
+    if (selection.empty) return null;
+    const slice = selection.content();
+    const serializer = DOMSerializer.fromSchema(editor.state.schema);
+    const container = document.createElement('div');
+    container.appendChild(serializer.serializeFragment(slice.content));
+    const cleanHtml = sanitizeWikiHtml(container.innerHTML);
+    if (!cleanHtml || cleanHtml === '<p></p>') return null;
+    const plainText = extractPlainText(cleanHtml);
+    const firstPart = plainText.split(/[\n.!?]/)[0]?.trim() || '';
+    const suggestedName =
+      firstPart.length > 48
+        ? `${firstPart.slice(0, 45).replace(/\s+\S*$/, '').trim()}…`
+        : firstPart;
+    return {
+      contentHtml: cleanHtml,
+      plainText,
+      suggestedName,
+    };
+  }, [editor]);
+
+  const openSaveSnippetFromSelection = useCallback(() => {
+    const captured = captureCurrentSelection();
+    if (!captured) return;
+    setOpenRibbonMenu(null);
+    setSelectionBarPos(null);
+    setSnippetModalState({
+      open: true,
+      initialView: 'save',
+      initialDraft: {
+        name: captured.suggestedName,
+        description: '',
+        contentHtml: captured.contentHtml,
+        plainText: captured.plainText,
+      },
+    });
+  }, [captureCurrentSelection]);
+
+  const openManageSnippetsModal = useCallback(() => {
+    setOpenRibbonMenu(null);
+    setSnippetModalState({
+      open: true,
+      initialView: 'manage',
+      initialDraft: null,
+    });
+  }, []);
+  openSnippetManagerRef.current = openManageSnippetsModal;
+
+  const insertSnippetAtCursor = useCallback(
+    (snippet: WikiSnippet, edOverride?: NonNullable<ReturnType<typeof useEditor>>) => {
+      const ed = edOverride || editor;
+      if (!ed || ed.isDestroyed) return;
+      if (!ed.isEditable) ed.setEditable(true, false);
+      onSnapshotBeforeRewrite(`Before inserting snippet: ${snippet.name.slice(0, 50)}`);
+      const cleanHtml = sanitizeWikiHtml(snippet.contentHtml);
+      const docSize = ed.state.doc.content.size;
+      const rawPos = ed.isFocused
+        ? ed.state.selection.to
+        : (lastCursorPosRef.current?.to ?? docSize);
+      const pos = Math.max(0, Math.min(rawPos, docSize));
+      ed.chain().focus().setTextSelection(pos).insertContent(cleanHtml).run();
+      setOpenRibbonMenu(null);
+      setTriggerMenu(null);
+    },
+    [editor, onSnapshotBeforeRewrite]
+  );
+  insertSnippetRef.current = insertSnippetAtCursor;
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      insertRichHtmlAtCursor: (html: string) => {
+        if (!editor) return;
+        if (!editor.isEditable) editor.setEditable(true, false);
+        const saved = lastCursorPosRef.current;
+        if (saved) {
+          const maxPos = editor.state.doc.content.size;
+          const insertPos = Math.max(0, Math.min(saved.to, maxPos));
+          editor.chain().focus().setTextSelection(insertPos).insertContent(html).run();
+        } else {
+          editor.chain().focus('end').insertContent(html).run();
+        }
+      },
+      insertRichHtmlAtEnd: (html: string) => {
+        if (!editor) return;
+        if (!editor.isEditable) editor.setEditable(true, false);
+        editor.chain().focus('end').insertContent(html).run();
+      },
+      replaceAllContent: (html: string) => {
+        if (!editor) return;
+        if (!editor.isEditable) editor.setEditable(true, false);
+        editor.commands.setContent(html || '<p></p>', true);
+      },
+      focusEditor: () => {
+        if (!editor) return;
+        if (!editor.isEditable) editor.setEditable(true, false);
+        editor.commands.focus();
+      },
+    }),
+    [editor]
+  );
+
+  const filteredSlashCommands = useMemo(() => {
+    if (!triggerMenu || triggerMenu.type !== 'slash') return [];
+    const q = triggerMenu.query.trim().toLowerCase();
+    if (!q) return slashCommands;
+    return slashCommands.filter(
+      (cmd) =>
+        cmd.label.toLowerCase().includes(q) ||
+        cmd.description.toLowerCase().includes(q) ||
+        cmd.keywords.includes(q)
+    );
+  }, [slashCommands, triggerMenu]);
+
+  const filteredWikiPages = useMemo(() => {
+    if (!triggerMenu || triggerMenu.type !== 'wikilink') return [];
+    const q = triggerMenu.query.trim().toLowerCase();
+    return allPages
+      .filter((p) => p.id !== page.id)
+      .filter((p) => !q || p.title.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [allPages, page.id, triggerMenu]);
+
+  const executeSlashCommand = useCallback(
+    (cmd: SlashCommandItem) => {
+      if (!editor || !triggerMenu) return;
+      editor
+        .chain()
+        .focus()
+        .deleteRange({ from: triggerMenu.rangeFrom, to: triggerMenu.rangeTo })
+        .run();
+      cmd.run(editor);
+      setTriggerMenu(null);
+    },
+    [editor, triggerMenu]
+  );
+
+  const insertWikiLink = useCallback(
+    (targetPage: WikiPage) => {
+      if (!editor || !triggerMenu) return;
+      editor
+        .chain()
+        .focus()
+        .deleteRange({ from: triggerMenu.rangeFrom, to: triggerMenu.rangeTo })
+        .insertContent([
+          {
+            type: 'wikiLink',
+            attrs: { pageId: targetPage.id, label: targetPage.title },
+          },
+          { type: 'text', text: ' ' },
+        ])
+        .run();
+      setTriggerMenu(null);
+    },
+    [editor, triggerMenu]
+  );
+
+  const handleCreateAndInsertWikiLink = useCallback(
+    async (title: string) => {
+      const cleanTitle = title.trim();
+      if (!cleanTitle) return;
+      const created = await onQuickCreateLinkedPage(cleanTitle);
+      if (created) {
+        insertWikiLink(created);
+      }
+    },
+    [insertWikiLink, onQuickCreateLinkedPage]
+  );
+
+  // Keyboard navigation for `/` slash commands and `[[` wiki link autocomplete
+  useEffect(() => {
+    if (!triggerMenu) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const totalItems =
+        triggerMenu.type === 'slash'
+          ? filteredSlashCommands.length
+          : filteredWikiPages.length + (triggerMenu.query.trim().length > 0 ? 1 : 0);
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setTriggerMenu(null);
+        return;
+      }
+      if (totalItems === 0) return;
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedIndex((prev) => (prev + 1) % totalItems);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedIndex((prev) => (prev - 1 + totalItems) % totalItems);
+      } else if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (triggerMenu.type === 'slash') {
+          const item = filteredSlashCommands[selectedIndex];
+          if (item) executeSlashCommand(item);
+        } else {
+          if (selectedIndex < filteredWikiPages.length) {
+            insertWikiLink(filteredWikiPages[selectedIndex]);
+          } else if (triggerMenu.query.trim()) {
+            void handleCreateAndInsertWikiLink(triggerMenu.query.trim());
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [
+    triggerMenu,
+    filteredSlashCommands,
+    filteredWikiPages,
+    selectedIndex,
+    executeSlashCommand,
+    insertWikiLink,
+    handleCreateAndInsertWikiLink,
+  ]);
+
+  const openInlineAskGemini = useCallback(
+    (edOverride?: NonNullable<ReturnType<typeof useEditor>>) => {
+      const ed = edOverride || editor;
+      if (!ed) return;
+      const docSize = ed.state.doc.content.size;
+      const currentSel = ed.state.selection;
+      const hasLiveSelection = !currentSel.empty;
+      const fallback = lastCursorPosRef.current;
+      const rawFrom =
+        hasLiveSelection || ed.isFocused
+          ? currentSel.from
+          : fallback
+            ? fallback.from
+            : docSize;
+      const rawTo =
+        hasLiveSelection || ed.isFocused
+          ? currentSel.to
+          : fallback
+            ? fallback.to
+            : docSize;
+      const from = Math.max(0, Math.min(rawFrom, docSize));
+      const to = Math.max(from, Math.min(rawTo, docSize));
+      const selectedText = from !== to ? ed.state.doc.textBetween(from, to, '\n').trim() : '';
+      const surroundingContext = ed.state.doc
+        .textBetween(Math.max(0, from - 600), Math.min(docSize, to + 200), '\n')
+        .trim();
+
+      setInlineSelectionRange({
+        from,
+        to,
+        text: selectedText,
+        surroundingContext,
+        mode: selectedText ? 'selection' : 'cursor',
+      });
+      setInlinePromptOpen(true);
+      setSelectionBarPos(null);
+      setTriggerMenu(null);
+      setInlineInstruction('');
+      setInlineError(null);
+      setDiffPreview(null);
+    },
+    [editor]
+  );
+  openInlineAskRef.current = openInlineAskGemini;
+
+  const runInlineGemini = async (customPrompt?: string) => {
+    const promptToRun = (customPrompt ?? inlineInstruction).trim();
+    if (!promptToRun || !inlineSelectionRange) return;
+    setInlineLoading(true);
+    setInlineError(null);
+    try {
+      const result = await requestAiInlineRewrite({
+        selectedText: inlineSelectionRange.text,
+        surroundingContext: inlineSelectionRange.surroundingContext,
+        instruction: promptToRun,
+        currentPage: page,
+        useFullWikiContext,
+        contextPageIds: pinnedContextPageIds,
+        model: effectiveAiModel,
+      });
+      const headerColor = detectRequestedHeaderColor(promptToRun);
+      const rewrittenHtml = markdownToRichHtml(result.rewrittenMarkdown, allPages, headerColor);
+      if (result.historyEntry) {
+        const recorded = result.historyEntry;
+        setInlineHistoryEntries((prev) => [recorded, ...prev.filter((e) => e.id !== recorded.id)]);
+      }
+      setDiffPreview({
+        originalText: inlineSelectionRange.text,
+        rewrittenMarkdown: result.rewrittenMarkdown,
+        rewrittenHtml,
+        instruction: promptToRun,
+        from: inlineSelectionRange.from,
+        to: inlineSelectionRange.to,
+        matchedSources: result.matchedSources,
+      });
+    } catch (err) {
+      setInlineError(err instanceof Error ? err.message : 'Failed to reach AI provider.');
+    } finally {
+      setInlineLoading(false);
+    }
+  };
+
+  const applyDiffReplace = () => {
+    if (!editor || !diffPreview) return;
+    onSnapshotBeforeRewrite(`Before AI rewrite: ${diffPreview.instruction.slice(0, 60)}`);
+    const docSize = editor.state.doc.content.size;
+    const from = Math.max(0, Math.min(diffPreview.from, docSize));
+    const to = Math.max(from, Math.min(diffPreview.to, docSize));
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from, to })
+      .insertContentAt(from, diffPreview.rewrittenHtml)
+      .run();
+    setDiffPreview(null);
+    setInlinePromptOpen(false);
+    setSelectionBarPos(null);
+  };
+
+  const applyDiffInsertAtCursor = () => {
+    if (!editor || !diffPreview) return;
+    onSnapshotBeforeRewrite(`Before AI draft: ${diffPreview.instruction.slice(0, 60)}`);
+    const docSize = editor.state.doc.content.size;
+    const rawPos = editor.isFocused
+      ? editor.state.selection.to
+      : (lastCursorPosRef.current?.to ?? diffPreview.to);
+    const pos = Math.max(0, Math.min(rawPos, docSize));
+    editor.chain().focus().setTextSelection(pos).insertContent(diffPreview.rewrittenHtml).run();
+    setDiffPreview(null);
+    setInlinePromptOpen(false);
+    setSelectionBarPos(null);
+  };
+
+  const applyDiffInsertBelow = () => {
+    if (!editor || !diffPreview) return;
+    onSnapshotBeforeRewrite(`Before AI insert: ${diffPreview.instruction.slice(0, 60)}`);
+    const docSize = editor.state.doc.content.size;
+    const pos = Math.max(0, Math.min(diffPreview.to, docSize));
+    editor
+      .chain()
+      .focus()
+      .setTextSelection(pos)
+      .insertContent(`<p></p>${diffPreview.rewrittenHtml}`)
+      .run();
+    setDiffPreview(null);
+    setInlinePromptOpen(false);
+    setSelectionBarPos(null);
+  };
+
+  const backlinks = useMemo(() => getBacklinks(page.id, allPages), [page.id, allPages]);
+
+  if (!editor) return null;
+
+  // Resolve active formatting indicators for the ribbon
+  const textStyleAttrs = editor.getAttributes('textStyle') as {
+    fontFamily?: string | null;
+    fontSize?: string | null;
+    color?: string | null;
+  };
+  const highlightAttrs = editor.getAttributes('highlight') as { color?: string | null };
+
+  const activeStyleId: StylePresetId = editor.isActive('heading', { level: 1 })
+    ? 'h1'
+    : editor.isActive('heading', { level: 2 })
+      ? 'h2'
+      : editor.isActive('heading', { level: 3 })
+        ? 'h3'
+        : editor.isActive('heading', { level: 4 })
+          ? 'h4'
+          : editor.isActive('callout')
+            ? 'callout'
+            : editor.isActive('blockquote')
+              ? 'quote'
+              : editor.isActive('codeBlock')
+                ? 'code'
+                : 'normal';
+
+  const activeStyleLabel =
+    STYLE_PRESETS.find((s) => s.id === activeStyleId)?.label || 'Normal';
+
+  const activeFontValue = (textStyleAttrs.fontFamily || '').trim();
+  const activeFontLabel =
+    FONT_FAMILY_OPTIONS.find(
+      (opt) =>
+        opt.value &&
+        activeFontValue.toLowerCase().includes(opt.value.split(',')[0].toLowerCase())
+    )?.label || 'Default';
+
+  const activeFontSize = (textStyleAttrs.fontSize || '').trim();
+  const activeFontSizeLabel = activeFontSize
+    ? activeFontSize.replace(/px$/i, '')
+    : 'Auto';
+
+  const activeTextColor = textStyleAttrs.color || '';
+  const activeHighlightColor = editor.isActive('highlight')
+    ? highlightAttrs.color || '#fef08a'
+    : '';
+  const activeBlockSpacingAttrs = (
+    editor.isActive('heading')
+      ? editor.getAttributes('heading')
+      : editor.getAttributes('paragraph')
+  ) as { lineHeight?: string | null; paragraphSpacing?: string | null };
+  const activeLineHeight = activeBlockSpacingAttrs.lineHeight || null;
+  const activeParagraphSpacing = activeBlockSpacingAttrs.paragraphSpacing || null;
+
+  const applyStylePreset = (presetId: StylePresetId) => {
+    const chain = editor.chain().focus();
+    // Clear manual size/font overrides when applying a structural default style
+    chain.unsetFontSize().unsetFontFamily();
+
+    if (presetId === 'normal') {
+      if (editor.isActive('callout')) chain.lift('callout');
+      if (editor.isActive('blockquote')) chain.lift('blockquote');
+      chain.setParagraph().run();
+    } else if (presetId === 'h1') {
+      chain.setHeading({ level: 1 }).run();
+    } else if (presetId === 'h2') {
+      chain.setHeading({ level: 2 }).run();
+    } else if (presetId === 'h3') {
+      chain.setHeading({ level: 3 }).run();
+    } else if (presetId === 'h4') {
+      chain.setHeading({ level: 4 }).run();
+    } else if (presetId === 'quote') {
+      chain.toggleBlockquote().run();
+    } else if (presetId === 'callout') {
+      if (editor.isActive('callout')) {
+        chain.lift('callout').run();
+      } else {
+        chain.wrapIn('callout').run();
+      }
+    } else if (presetId === 'code') {
+      chain.toggleCodeBlock().run();
+    }
+    setOpenRibbonMenu(null);
+  };
+
+  const ribbonBtnClass = (active: boolean) =>
+    `cx-ribbon-btn inline-flex items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[30px] px-1.5 ${
+      active
+        ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)] font-semibold'
+        : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+    }`;
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative codexia-editor ${editable ? '' : 'codexia-editor-readonly'}`}
+    >
+      {/* Sticky Top Menu Ribbon (visible only in Edit Mode) */}
+      {editable && (
+        <div
+          ref={ribbonRef}
+          className="cx-editor-ribbon sticky top-2 z-20 px-3 py-2 mb-6 rounded-xl border cx-border cx-canvas shadow-sm space-y-1.5"
+        >
+        {/* Row 1: Undo/Redo, Style Defaults, Typography, Inline Formatting, Colors, Alignment */}
+        <div className="flex flex-wrap items-center gap-1 text-xs">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().undo().run()}
+            disabled={!editor.can().undo()}
+            className={`${ribbonBtnClass(false)} disabled:opacity-35 disabled:pointer-events-none`}
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().redo().run()}
+            disabled={!editor.can().redo()}
+            className={`${ribbonBtnClass(false)} disabled:opacity-35 disabled:pointer-events-none`}
+            title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
+            aria-label="Redo"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-px h-5 bg-[var(--cx-border)] mx-0.5" />
+
+          {/* Style Defaults Dropdown (MS Word-like Normal, Heading 1-4, Quote, Callout, Code) */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'style' ? null : 'style'))}
+              className="cx-ribbon-btn inline-flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[104px] whitespace-nowrap"
+              title="Text style defaults (Normal, Heading 1–4, Quote, Callout, Code)"
+            >
+              <span className="truncate font-medium">{activeStyleLabel}</span>
+              <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+            </button>
+
+            {openRibbonMenu === 'style' && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute left-0 top-full mt-1 z-40 w-60 rounded-xl border cx-border cx-canvas shadow-xl p-1.5 space-y-0.5"
+              >
+                <div className="px-2 py-1 flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider cx-muted">
+                  <span>Style Defaults</span>
+                  <span className="truncate normal-case font-medium opacity-85">
+                    {activeStyleSet.name}
+                  </span>
+                </div>
+                {STYLE_PRESETS.map((preset) => {
+                  const isActive = activeStyleId === preset.id;
+                  const slotKey: StyleSlotKey | null =
+                    preset.id === 'normal' ||
+                    preset.id === 'h1' ||
+                    preset.id === 'h2' ||
+                    preset.id === 'h3' ||
+                    preset.id === 'h4' ||
+                    preset.id === 'quote'
+                      ? preset.id
+                      : null;
+                  const slotRule = slotKey ? activeStyleSet[slotKey] : null;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applyStylePreset(preset.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+                        isActive
+                          ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)]'
+                          : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        {slotRule && (
+                          <span
+                            className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/25 shrink-0"
+                            style={{ backgroundColor: slotRule.color }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span
+                          className={`${preset.previewClass} truncate`}
+                          style={
+                            slotRule
+                              ? {
+                                  fontFamily: slotRule.fontFamily,
+                                  fontWeight: Number(slotRule.fontWeight) || undefined,
+                                  fontStyle: slotRule.italic ? 'italic' : 'normal',
+                                  textTransform: slotRule.uppercase ? 'uppercase' : 'none',
+                                }
+                              : undefined
+                          }
+                        >
+                          {preset.label}
+                        </span>
+                      </span>
+                      {isActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+                <div className="pt-1 mt-1 border-t cx-border">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenRibbonMenu(null);
+                      onOpenStyleManager();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs font-semibold text-[var(--cx-link)] hover:bg-[var(--cx-link-hover-bg)] transition-colors"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                    <span>Edit / Manage Style Sets…</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Font Family Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'font' ? null : 'font'))}
+              className="cx-ribbon-btn inline-flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[104px] max-w-[132px] whitespace-nowrap"
+              title="Font family"
+            >
+              <span className="truncate">{activeFontLabel}</span>
+              <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+            </button>
+
+            {openRibbonMenu === 'font' && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute left-0 top-full mt-1 z-40 w-48 rounded-xl border cx-border cx-canvas shadow-xl p-1.5 space-y-0.5"
+              >
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider cx-muted">
+                  Font Family
+                </div>
+                {FONT_FAMILY_OPTIONS.map((opt) => {
+                  const isActive = activeFontLabel === opt.label;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => {
+                        if (opt.value) {
+                          editor.chain().focus().setFontFamily(opt.value).run();
+                        } else {
+                          editor.chain().focus().unsetFontFamily().run();
+                        }
+                        setOpenRibbonMenu(null);
+                      }}
+                      style={opt.cssFamily ? { fontFamily: opt.cssFamily } : undefined}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                        isActive
+                          ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                          : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      {isActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Font Size Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'size' ? null : 'size'))}
+              className="cx-ribbon-btn inline-flex items-center justify-between gap-1 px-2 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[58px] whitespace-nowrap font-mono tabular-nums"
+              title="Font size"
+            >
+              <span>{activeFontSizeLabel}</span>
+              <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+            </button>
+
+            {openRibbonMenu === 'size' && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute left-0 top-full mt-1 z-40 w-28 max-h-64 overflow-y-auto rounded-xl border cx-border cx-canvas shadow-xl p-1 space-y-0.5"
+              >
+                {FONT_SIZE_OPTIONS.map((opt) => {
+                  const isActive =
+                    (!opt.value && !activeFontSize) || opt.value === activeFontSize;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => {
+                        if (opt.value) {
+                          editor.chain().focus().setFontSize(opt.value).run();
+                        } else {
+                          editor.chain().focus().unsetFontSize().run();
+                        }
+                        setOpenRibbonMenu(null);
+                      }}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-xs font-mono tabular-nums transition-colors ${
+                        isActive
+                          ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                          : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      <span>{opt.value ? `${opt.label} px` : 'Auto'}</span>
+                      {isActive && <Check className="w-3 h-3 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="w-px h-5 bg-[var(--cx-border)] mx-0.5" />
+
+          {/* Bold, Italic, Underline, Strikethrough, Subscript, Superscript */}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleBold().run()}
+            className={ribbonBtnClass(editor.isActive('bold'))}
+            title="Bold (Ctrl+B)"
+            aria-label="Bold"
+          >
+            <Bold className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleItalic().run()}
+            className={ribbonBtnClass(editor.isActive('italic'))}
+            title="Italic (Ctrl+I)"
+            aria-label="Italic"
+          >
+            <Italic className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleUnderline().run()}
+            className={ribbonBtnClass(editor.isActive('underline'))}
+            title="Underline (Ctrl+U)"
+            aria-label="Underline"
+          >
+            <UnderlineIcon className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleStrike().run()}
+            className={ribbonBtnClass(editor.isActive('strike'))}
+            title="Strikethrough"
+            aria-label="Strikethrough"
+          >
+            <Strikethrough className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleSubscript().run()}
+            className={ribbonBtnClass(editor.isActive('subscript'))}
+            title="Subscript (Ctrl+,)"
+            aria-label="Subscript"
+          >
+            <SubscriptIcon className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleSuperscript().run()}
+            className={ribbonBtnClass(editor.isActive('superscript'))}
+            title="Superscript (Ctrl+.)"
+            aria-label="Superscript"
+          >
+            <SuperscriptIcon className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-px h-5 bg-[var(--cx-border)] mx-0.5" />
+
+          {/* Font Color Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'color' ? null : 'color'))}
+              className={`cx-ribbon-btn inline-flex flex-col items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[32px] px-1.5 ${
+                openRibbonMenu === 'color' || Boolean(activeTextColor)
+                  ? 'bg-[var(--cx-accent)]/12 cx-heading'
+                  : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Font color"
+              aria-label="Font color"
+            >
+              <span className="text-[12px] font-bold leading-none">A</span>
+              <span
+                className="w-3.5 h-[3px] rounded-full mt-0.5 border border-black/15"
+                style={{ backgroundColor: activeTextColor || 'var(--cx-heading)' }}
+              />
+            </button>
+
+            {openRibbonMenu === 'color' && (
+              <div
+                onMouseDown={(e) => {
+                  if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
+                }}
+                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 z-40 w-56 rounded-xl border cx-border cx-canvas shadow-xl p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold cx-heading">Font Color</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      editor.chain().focus().unsetColor().run();
+                      setOpenRibbonMenu(null);
+                    }}
+                    className="text-[11px] font-medium text-[var(--cx-link)] hover:underline"
+                  >
+                    Reset
+                  </button>
+                </div>
+                <div className="grid grid-cols-8 gap-1.5">
+                  {TEXT_COLOR_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch.value}
+                      type="button"
+                      onClick={() => {
+                        editor.chain().focus().setColor(swatch.value).run();
+                        setOpenRibbonMenu(null);
+                      }}
+                      title={swatch.label}
+                      aria-label={`Set font color to ${swatch.label}`}
+                      className={`w-5 h-5 rounded-md border border-black/20 dark:border-white/20 transition-transform hover:scale-110 ${
+                        activeTextColor.toLowerCase() === swatch.value.toLowerCase()
+                          ? 'ring-2 ring-[var(--cx-accent)] ring-offset-1'
+                          : ''
+                      }`}
+                      style={{ backgroundColor: swatch.value }}
+                    />
+                  ))}
+                </div>
+                <label className="flex items-center justify-between gap-2 pt-1.5 border-t cx-border text-[11px] cx-muted cursor-pointer">
+                  <span>Custom color</span>
+                  <input
+                    type="color"
+                    value={/^#[0-9a-f]{6}$/i.test(activeTextColor) ? activeTextColor : '#1a73e8'}
+                    onChange={(e) => editor.chain().focus().setColor(e.target.value).run()}
+                    className="w-8 h-6 rounded border cx-border cx-surface p-0.5 cursor-pointer"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          {/* Highlight Color Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'highlight' ? null : 'highlight'))}
+              className={`cx-ribbon-btn inline-flex flex-col items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[32px] px-1.5 ${
+                openRibbonMenu === 'highlight' || Boolean(activeHighlightColor)
+                  ? 'bg-[var(--cx-accent)]/12 cx-heading'
+                  : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Highlight color"
+              aria-label="Highlight color"
+            >
+              <Highlighter className="w-3.5 h-3.5" />
+              <span
+                className="w-3.5 h-[3px] rounded-full mt-0.5 border border-black/15"
+                style={{ backgroundColor: activeHighlightColor || '#fef08a' }}
+              />
+            </button>
+
+            {openRibbonMenu === 'highlight' && (
+              <div
+                onMouseDown={(e) => {
+                  if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
+                }}
+                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 z-40 w-56 rounded-xl border cx-border cx-canvas shadow-xl p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold cx-heading">Highlight Color</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      editor.chain().focus().unsetHighlight().run();
+                      setOpenRibbonMenu(null);
+                    }}
+                    className="text-[11px] font-medium text-[var(--cx-link)] hover:underline"
+                  >
+                    None
+                  </button>
+                </div>
+                <div className="grid grid-cols-6 gap-1.5">
+                  {HIGHLIGHT_COLOR_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch.label}
+                      type="button"
+                      onClick={() => {
+                        editor.chain().focus().setHighlight({ color: swatch.value }).run();
+                        setOpenRibbonMenu(null);
+                      }}
+                      title={swatch.label}
+                      aria-label={`Highlight with ${swatch.label}`}
+                      className={`w-6 h-6 rounded-md border border-black/15 dark:border-white/20 transition-transform hover:scale-110 ${
+                        activeHighlightColor === swatch.value
+                          ? 'ring-2 ring-[var(--cx-accent)] ring-offset-1'
+                          : ''
+                      }`}
+                      style={{ backgroundColor: swatch.value }}
+                    />
+                  ))}
+                </div>
+                <label className="flex items-center justify-between gap-2 pt-1.5 border-t cx-border text-[11px] cx-muted cursor-pointer">
+                  <span>Custom highlight</span>
+                  <input
+                    type="color"
+                    value={
+                      /^#[0-9a-f]{6}$/i.test(activeHighlightColor)
+                        ? activeHighlightColor
+                        : '#fef08a'
+                    }
+                    onChange={(e) =>
+                      editor.chain().focus().setHighlight({ color: e.target.value }).run()
+                    }
+                    className="w-8 h-6 rounded border cx-border cx-surface p-0.5 cursor-pointer"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          <div className="w-px h-5 bg-[var(--cx-border)] mx-0.5" />
+
+          {/* Text Alignment (Left, Center, Right, Justify) */}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().setTextAlign('left').run()}
+            className={ribbonBtnClass(editor.isActive({ textAlign: 'left' }))}
+            title="Align Left"
+            aria-label="Align Left"
+          >
+            <AlignLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().setTextAlign('center').run()}
+            className={ribbonBtnClass(editor.isActive({ textAlign: 'center' }))}
+            title="Align Center"
+            aria-label="Align Center"
+          >
+            <AlignCenter className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().setTextAlign('right').run()}
+            className={ribbonBtnClass(editor.isActive({ textAlign: 'right' }))}
+            title="Align Right"
+            aria-label="Align Right"
+          >
+            <AlignRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().setTextAlign('justify').run()}
+            className={ribbonBtnClass(editor.isActive({ textAlign: 'justify' }))}
+            title="Justify"
+            aria-label="Justify"
+          >
+            <AlignJustify className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-px h-5 bg-[var(--cx-border)] mx-0.5" />
+
+          {/* Indent / Outdent (Tab / Shift+Tab) */}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (editor.isActive('listItem')) {
+                editor.chain().focus().liftListItem('listItem').run();
+              } else {
+                editor.chain().focus().outdent().run();
+              }
+            }}
+            className={ribbonBtnClass(false)}
+            title="Decrease Indent (Shift+Tab)"
+            aria-label="Decrease Indent"
+          >
+            <IndentDecrease className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (editor.isActive('listItem')) {
+                editor.chain().focus().sinkListItem('listItem').run();
+              } else {
+                editor.chain().focus().indent().run();
+              }
+            }}
+            className={ribbonBtnClass(false)}
+            title="Increase Indent (Tab)"
+            aria-label="Increase Indent"
+          >
+            <IndentIncrease className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Line & Paragraph Spacing Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'spacing' ? null : 'spacing'))}
+              className={`cx-ribbon-btn inline-flex items-center gap-0.5 rounded-md transition-colors shrink-0 min-h-[30px] px-1.5 ${
+                openRibbonMenu === 'spacing' || Boolean(activeLineHeight || activeParagraphSpacing)
+                  ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)] font-semibold'
+                  : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Line & Paragraph Spacing"
+              aria-label="Line and Paragraph Spacing"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5" />
+              <ChevronDown className="w-2.5 h-2.5 opacity-70" />
+            </button>
+
+            {openRibbonMenu === 'spacing' && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute right-0 top-full mt-1 z-40 w-60 rounded-xl border cx-border cx-canvas shadow-xl p-2 space-y-2"
+              >
+                <div className="space-y-0.5">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider cx-muted">
+                    Line Spacing
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      editor.chain().focus().unsetLineHeight().run();
+                      setOpenRibbonMenu(null);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                      !activeLineHeight
+                        ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                        : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <span>Page Default ({activeStyleSet.lineHeight || '1.72'})</span>
+                    {!activeLineHeight && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                  {STYLE_LINE_HEIGHT_OPTIONS.map((opt) => {
+                    const selected = activeLineHeight === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          editor.chain().focus().setLineHeight(opt.value).run();
+                          setOpenRibbonMenu(null);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                          selected
+                            ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                            : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="border-t cx-border pt-2 space-y-0.5">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider cx-muted">
+                    Space After Paragraph
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      editor.chain().focus().unsetParagraphSpacing().run();
+                      setOpenRibbonMenu(null);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                      !activeParagraphSpacing
+                        ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                        : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <span>Page Default ({activeStyleSet.paragraphSpacing || '14px'})</span>
+                    {!activeParagraphSpacing && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                  {STYLE_PARAGRAPH_SPACING_OPTIONS.map((opt) => {
+                    const selected = activeParagraphSpacing === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          editor.chain().focus().setParagraphSpacing(opt.value).run();
+                          setOpenRibbonMenu(null);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                          selected
+                            ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                            : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="border-t cx-border pt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenRibbonMenu(null);
+                      onOpenStyleManager();
+                    }}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-medium text-[var(--cx-link)] hover:bg-[var(--cx-accent)]/10 transition-colors"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                    <span>Edit Page Default Spacing…</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Ask AI + Quick Block Insert */}
+        <div className="flex flex-wrap items-center gap-1 pt-1.5 border-t cx-border text-xs">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => openInlineAskGemini()}
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold cx-accent-btn transition-opacity whitespace-nowrap shrink-0 min-h-[30px] mr-0.5"
+            title="Ask AI inline (rewrites highlighted text or drafts at your cursor)"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Ask AI</span>
+          </button>
+
+          <div className="w-px h-4 bg-[var(--cx-border)] mx-0.5 hidden sm:block" />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              editor
+                .chain()
+                .focus()
+                .insertContent({
+                  type: 'callout',
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Lore Note: ' }] }],
+                })
+                .run()
+            }
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Insert Callout Box"
+          >
+            <MessageSquareQuote className="w-3.5 h-3.5" />
+            <span>Callout</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+              applyTableHeaderColor(editor, '#1a73e8');
+              setInTable(true);
+              setActiveHeaderBg('#1a73e8');
+            }}
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Insert Styled Table"
+          >
+            <TableIcon className="w-3.5 h-3.5" />
+            <span>Table</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleBulletList().run()}
+            className={`cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] ${
+              editor.isActive('bulletList')
+                ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+            title="Bullet List"
+          >
+            <List className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Bullets</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleOrderedList().run()}
+            className={`cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] ${
+              editor.isActive('orderedList')
+                ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+            title="Numbered List"
+          >
+            <ListOrdered className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Numbered</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setMediaDialogKind('image')}
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Embed Image (Upload or URL)"
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Image</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setMediaDialogKind('video')}
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Embed Video (Upload, YouTube, or Vimeo)"
+          >
+            <Film className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Video</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().setHorizontalRule().run()}
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Insert Divider"
+          >
+            <Minus className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Divider</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().insertContent('[[').run()}
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium text-[var(--cx-link)] hover:bg-[var(--cx-link-hover-bg)] transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Insert Internal Wiki Link"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>Link Page</span>
+          </button>
+
+          {/* Snippets Dropdown (Save from selection + insert saved snippets at cursor) */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'snippets' ? null : 'snippets'))}
+              className={`cx-ribbon-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] ${
+                openRibbonMenu === 'snippets'
+                  ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)] font-semibold'
+                  : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Save highlighted text as a snippet or insert a saved snippet at cursor"
+            >
+              <Bookmark className="w-3.5 h-3.5 text-[var(--cx-accent)]" />
+              <span>Snippets</span>
+              <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+            </button>
+
+            {openRibbonMenu === 'snippets' && (
+              <div
+                onMouseDown={(e) => {
+                  if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
+                }}
+                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 z-40 w-72 rounded-xl border cx-border cx-canvas shadow-xl p-1.5 space-y-1.5"
+              >
+                <button
+                  type="button"
+                  disabled={editor.state.selection.empty}
+                  onClick={() => openSaveSnippetFromSelection()}
+                  className="w-full flex items-start gap-2 px-2.5 py-2 rounded-lg text-left transition-colors hover:bg-[var(--cx-accent)]/10 text-[var(--cx-link)] disabled:opacity-45 disabled:hover:bg-transparent"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold">
+                      Save Selection as Snippet…
+                    </span>
+                    {editor.state.selection.empty && (
+                      <span className="block text-[10px] cx-muted">
+                        Highlight text or blocks on the page first
+                      </span>
+                    )}
+                  </span>
+                </button>
+
+                {snippets.length > 0 && (
+                  <div className="border-t cx-border pt-1.5 space-y-1">
+                    {snippets.length > 4 && (
+                      <div className="px-1">
+                        <div className="relative">
+                          <Search className="w-3 h-3 cx-muted absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={snippetMenuFilter}
+                            onChange={(e) => setSnippetMenuFilter(e.target.value)}
+                            placeholder="Filter snippets…"
+                            className="w-full pl-6 pr-2 py-1 text-xs rounded-md border cx-border cx-surface cx-heading focus:outline-none focus:ring-1 focus:ring-[var(--cx-accent)]"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="max-h-56 overflow-y-auto space-y-0.5">
+                      {snippets
+                        .filter((s) => {
+                          const q = snippetMenuFilter.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            s.name.toLowerCase().includes(q) ||
+                            (s.description || '').toLowerCase().includes(q) ||
+                            s.plainText.toLowerCase().includes(q)
+                          );
+                        })
+                        .map((snippet) => (
+                          <button
+                            key={snippet.id}
+                            type="button"
+                            onClick={() => insertSnippetAtCursor(snippet)}
+                            className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                          >
+                            <div className="text-xs font-medium cx-heading truncate">
+                              {snippet.name}
+                            </div>
+                            {(snippet.description || snippet.plainText) && (
+                              <div className="text-[11px] cx-muted truncate">
+                                {snippet.description || snippet.plainText}
+                              </div>
+                            )}
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="border-t cx-border pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openManageSnippetsModal()}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                  >
+                    <span>Manage Snippets…</span>
+                    {snippets.length > 0 && (
+                      <span className="text-[11px] font-mono tabular-nums">{snippets.length}</span>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onOpenStyleManager}
+              className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+              title="Customize page typography styles or switch reusable style collections"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--cx-accent)]" />
+              <span>Page Styles:</span>
+              <span className="font-semibold max-w-[120px] truncate">{activeStyleSet.name}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Contextual Rich Table Toolbar (appears whenever cursor is inside a table) */}
+        {inTable && (
+          <div className="cx-table-bar rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-[#161b22]/95 shadow-xs px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
+          {/* Row controls */}
+          <div className="flex items-center gap-1 pr-2 border-r border-slate-200 dark:border-slate-700">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1 hidden sm:inline">
+              Rows
+            </span>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().addRowBefore().run()}
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              title="Add row above"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+              <Plus className="w-3 h-3 -ml-1" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().addRowAfter().run()}
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              title="Add row below"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+              <Plus className="w-3 h-3 -ml-1" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().deleteRow().run()}
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 min-h-[34px]"
+              title="Delete row"
+            >
+              <Rows3 className="w-3.5 h-3.5" />
+              <X className="w-3 h-3 -ml-1" />
+            </button>
+          </div>
+
+          {/* Column controls */}
+          <div className="flex items-center gap-1 pr-2 border-r border-slate-200 dark:border-slate-700">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1 hidden sm:inline">
+              Cols
+            </span>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().addColumnBefore().run()}
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              title="Add column left"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <Plus className="w-3 h-3 -ml-1" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().addColumnAfter().run()}
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              title="Add column right"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+              <Plus className="w-3 h-3 -ml-1" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().deleteColumn().run()}
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 min-h-[34px]"
+              title="Delete column"
+            >
+              <Columns3 className="w-3.5 h-3.5" />
+              <X className="w-3 h-3 -ml-1" />
+            </button>
+          </div>
+
+          {/* Header color swatch picker */}
+          <div className="flex items-center gap-1.5 pr-2 border-r border-slate-200 dark:border-slate-700">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Header
+            </span>
+            {TABLE_HEADER_PRESETS.map((preset) => {
+              const isSelected = activeHeaderBg === preset.bg;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    applyTableHeaderColor(editor, preset.bg);
+                    setActiveHeaderBg(preset.bg);
+                  }}
+                  title={`Header color: ${preset.label}`}
+                  aria-label={`Set table header color to ${preset.label}`}
+                  className={`w-6 h-6 rounded-full flex items-center justify-center transition-transform hover:scale-110 ${preset.swatchClass} ${
+                    isSelected
+                      ? 'ring-2 ring-offset-2 ring-[#1a73e8] dark:ring-offset-[#161b22]'
+                      : ''
+                  }`}
+                >
+                  {isSelected && (
+                    <Check
+                      className={`w-3.5 h-3.5 ${
+                        preset.bg === 'clear'
+                          ? 'text-slate-700 dark:text-slate-200'
+                          : 'text-white'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Merge / Split cells */}
+          <div className="flex items-center gap-1 pr-2 border-r border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().mergeCells().run()}
+              disabled={!editor.can().mergeCells()}
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 min-h-[34px] whitespace-nowrap"
+              title="Merge selected cells"
+            >
+              <Merge className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Merge</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().splitCell().run()}
+              disabled={!editor.can().splitCell()}
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 min-h-[34px] whitespace-nowrap"
+              title="Split merged cell"
+            >
+              <Split className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Split</span>
+            </button>
+          </div>
+
+          {/* Text alignment */}
+          <div className="flex items-center gap-0.5 pr-2 border-r border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().setTextAlign('left').run()}
+              className={`cx-table-bar-btn p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
+                editor.isActive({ textAlign: 'left' })
+                  ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Align Left"
+            >
+              <AlignLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().setTextAlign('center').run()}
+              className={`cx-table-bar-btn p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
+                editor.isActive({ textAlign: 'center' })
+                  ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Align Center"
+            >
+              <AlignCenter className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().setTextAlign('right').run()}
+              className={`cx-table-bar-btn p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
+                editor.isActive({ textAlign: 'right' })
+                  ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Align Right"
+            >
+              <AlignRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Delete Table */}
+          <button
+            type="button"
+            onClick={() => {
+              editor.chain().focus().deleteTable().run();
+              setInTable(false);
+            }}
+            className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 min-h-[34px] whitespace-nowrap"
+            title="Delete entire table"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Delete Table</span>
+          </button>
+        </div>
+      )}
+
+        {/* Inline "Ask AI" Rewrite / Draft-at-Cursor Bar + Diff Preview (stays visible under sticky ribbon) */}
+        {inlinePromptOpen && inlineSelectionRange && (
+          <div className="relative rounded-xl border border-[var(--cx-accent)]/45 cx-surface p-4 shadow-md max-h-[65vh] overflow-y-auto">
+            <button
+              type="button"
+              onClick={() => {
+                setInlinePromptOpen(false);
+                setInlineHistoryOpen(false);
+                setDiffPreview(null);
+                setInlineError(null);
+              }}
+              className="absolute top-3 right-3 z-10 p-1.5 rounded-md cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              aria-label="Close inline AI panel"
+              title="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pr-8">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold cx-heading min-w-0">
+                <Sparkles className="w-4 h-4 text-[var(--cx-accent)] shrink-0" />
+                <span>Ask AI — Inline Co-Writer</span>
+                <span className="text-xs font-normal cx-muted">
+                  · {inlineSelectionRange.mode === 'cursor' ? 'Inserting at cursor' : 'Rewriting selection'} ·{' '}
+                  {useFullWikiContext ? 'Local contextual search active' : 'Current page only'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 max-w-full">
+                <button
+                  type="button"
+                  onClick={() => setInlineHistoryOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                    inlineHistoryOpen
+                      ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/12 text-[var(--cx-accent)]'
+                      : 'cx-border cx-canvas cx-muted hover:text-[var(--cx-heading)]'
+                  }`}
+                  title="View past inline Ask AI prompts and responses"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>History</span>
+                </button>
+                {availableAiModels.length > 0 && onChangeAiModel && (
+                  <label className="inline-flex items-center gap-1.5 text-xs cx-muted min-w-0 max-w-full">
+                    <Cpu className="w-3.5 h-3.5 text-[var(--cx-accent)] shrink-0" />
+                    <span className="sr-only">AI Model</span>
+                    <select
+                      value={validSelectedAiModel || ''}
+                      onChange={(e) => onChangeAiModel(e.target.value ? e.target.value : null)}
+                      disabled={inlineLoading}
+                      aria-label="Select AI model for inline co-writer"
+                      className="max-w-[180px] sm:max-w-[210px] px-2 py-1 text-xs font-medium rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                    >
+                      <option value="">Server Default ({defaultAiModelDisplay})</option>
+                      {availableAiModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            </div>
+
+            {inlineHistoryOpen ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b cx-border">
+                  <div className="inline-flex items-center gap-1 p-0.5 rounded-lg border cx-border cx-canvas">
+                    <button
+                      type="button"
+                      onClick={() => setInlineHistoryAllPages(false)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        !inlineHistoryAllPages
+                          ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                          : 'cx-muted hover:text-[var(--cx-heading)]'
+                      }`}
+                    >
+                      This Page
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInlineHistoryAllPages(true)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        inlineHistoryAllPages
+                          ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                          : 'cx-muted hover:text-[var(--cx-heading)]'
+                      }`}
+                    >
+                      All Pages
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInlineHistoryOpen(false)}
+                    className="text-xs font-medium text-[var(--cx-link)] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    Back to Prompt
+                  </button>
+                </div>
+
+                {inlineHistoryLoading && inlineHistoryEntries.length === 0 ? (
+                  <div className="flex items-center gap-2 text-xs cx-muted py-4 justify-center">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--cx-accent)]" />
+                    <span>Loading inline history…</span>
+                  </div>
+                ) : inlineHistoryEntries.length === 0 ? (
+                  <p className="text-xs cx-muted py-4 text-center">
+                    {inlineHistoryAllPages
+                      ? 'No inline Ask AI prompts have been logged yet.'
+                      : 'No inline Ask AI prompts logged on this page yet. Switch to All Pages to browse other pages.'}
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
+                    {inlineHistoryEntries.map((entry) => {
+                      const expanded = expandedInlineHistId === entry.id;
+                      return (
+                        <div
+                          key={entry.id}
+                          className="rounded-lg border cx-border cx-canvas overflow-hidden"
+                        >
+                          <div className="px-3 py-2 flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedInlineHistId(expanded ? null : entry.id)
+                              }
+                              className="flex-1 min-w-0 text-left space-y-0.5"
+                            >
+                              <div className="text-xs font-semibold cx-heading line-clamp-2">
+                                {entry.instruction}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] cx-muted tabular-nums">
+                                <span>
+                                  {entry.mode === 'cursor' ? 'Insert at cursor' : 'Rewrite'}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>{formatRelativeTime(entry.createdAt)}</span>
+                                {inlineHistoryAllPages && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="truncate max-w-[140px]">
+                                      {entry.pageTitle}
+                                    </span>
+                                  </>
+                                )}
+                                {entry.model && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono">{entry.model}</span>
+                                  </>
+                                )}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await deleteAiInlineHistoryEntryRemote(entry.id);
+                                  setInlineHistoryEntries((prev) =>
+                                    prev.filter((e) => e.id !== entry.id)
+                                  );
+                                } catch {
+                                  // ignore
+                                }
+                              }}
+                              className="p-1 rounded-md cx-muted hover:text-red-500 transition-colors shrink-0"
+                              title="Delete history entry"
+                              aria-label="Delete inline history entry"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {expanded && (
+                            <div className="px-3 pb-3 pt-2 border-t cx-border space-y-2">
+                              {entry.selectedText && (
+                                <div className="space-y-1">
+                                  <div className="text-[11px] font-medium cx-muted">
+                                    Original Selection
+                                  </div>
+                                  <div className="text-xs cx-muted cx-surface rounded-md p-2 max-h-24 overflow-y-auto whitespace-pre-wrap">
+                                    {entry.selectedText}
+                                  </div>
+                                </div>
+                              )}
+                              <div className="space-y-1">
+                                <div className="text-[11px] font-medium cx-muted">AI Output</div>
+                                <div className="text-xs cx-heading cx-surface rounded-md p-2.5 max-h-44 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                                  {entry.rewrittenMarkdown}
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(
+                                        entry.rewrittenMarkdown
+                                      );
+                                      setCopiedInlineHistId(entry.id);
+                                      setTimeout(
+                                        () =>
+                                          setCopiedInlineHistId((curr) =>
+                                            curr === entry.id ? null : curr
+                                          ),
+                                        1800
+                                      );
+                                    } catch {
+                                      // ignore
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  {copiedInlineHistId === entry.id ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-500" />
+                                      <span>Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      <span>Copy</span>
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onSnapshotBeforeRewrite(
+                                      `Before inserting past AI output: ${entry.instruction.slice(0, 50)}`
+                                    );
+                                    const headerColor = detectRequestedHeaderColor(
+                                      entry.instruction || entry.rewrittenMarkdown
+                                    );
+                                    const html = markdownToRichHtml(
+                                      entry.rewrittenMarkdown,
+                                      allPages,
+                                      headerColor
+                                    );
+                                    const docSize = editor.state.doc.content.size;
+                                    const pos = Math.max(
+                                      0,
+                                      Math.min(inlineSelectionRange.to, docSize)
+                                    );
+                                    editor
+                                      .chain()
+                                      .focus()
+                                      .setTextSelection(pos)
+                                      .insertContent(html)
+                                      .run();
+                                    setInlineHistoryOpen(false);
+                                    setInlinePromptOpen(false);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md cx-accent-btn transition-opacity whitespace-nowrap shrink-0"
+                                >
+                                  <span>Insert at Cursor</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setInlineInstruction(entry.instruction);
+                                    setDiffPreview(null);
+                                    setInlineHistoryOpen(false);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border cx-border cx-surface cx-muted hover:text-[var(--cx-heading)] transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Reuse Prompt</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : !diffPreview ? (
+              <>
+                {inlineSelectionRange.mode === 'selection' ? (
+                  <div className="text-xs cx-muted mb-2 line-clamp-2 italic">
+                    Selected: “{inlineSelectionRange.text}”
+                  </div>
+                ) : (
+                  <div className="text-xs cx-muted mb-2">
+                    Describe what to draft—it will be inserted directly at your cursor position.
+                  </div>
+                )}
+
+                {onChangePinnedContextPageIds && (
+                  <div className="mb-2.5">
+                    <ContextPagesSelector
+                      allPages={allPages}
+                      currentPageId={page.id}
+                      selectedPageIds={pinnedContextPageIds}
+                      onChangeSelectedIds={onChangePinnedContextPageIds}
+                      disabled={inlineLoading}
+                      compact
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2 mb-2.5">
+                  <input
+                    type="text"
+                    value={inlineInstruction}
+                    onChange={(e) => setInlineInstruction(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !inlineLoading) {
+                        e.preventDefault();
+                        void runInlineGemini();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setInlinePromptOpen(false);
+                        setInlineError(null);
+                      }
+                    }}
+                    placeholder={
+                      inlineSelectionRange.mode === 'cursor'
+                        ? 'e.g., "Draft a blue-header table of regional guilds" or "Write a short tavern legend"'
+                        : 'e.g., "Turn this into a blue-header comparison table" or "Expand with lore details"'
+                    }
+                    className="flex-1 px-3 py-2 text-sm rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    disabled={inlineLoading || !inlineInstruction.trim()}
+                    onClick={() => void runInlineGemini()}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium cx-accent-btn disabled:opacity-50 rounded-lg transition-opacity whitespace-nowrap shrink-0 min-h-[40px]"
+                  >
+                    {inlineLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Drafting…</span>
+                      </>
+                    ) : (
+                      <span>Generate</span>
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(inlineSelectionRange.mode === 'cursor'
+                    ? QUICK_AI_CURSOR_PROMPTS
+                    : QUICK_AI_PROMPTS
+                  ).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={inlineLoading}
+                      onClick={() => {
+                        setInlineInstruction(preset);
+                        void runInlineGemini(preset);
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-medium rounded-md border cx-border cx-canvas hover:border-[var(--cx-accent)] hover:text-[var(--cx-link)] transition-colors"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+
+                {inlineError && (
+                  <p className="mt-3 text-xs text-red-600 dark:text-red-400">{inlineError}</p>
+                )}
+              </>
+            ) : (
+              /* Diff / Output Preview with Apply Controls */
+              <div className="space-y-3">
+                <div
+                  className={
+                    inlineSelectionRange.mode === 'selection'
+                      ? 'grid grid-cols-1 md:grid-cols-2 gap-3'
+                      : 'grid grid-cols-1 gap-3'
+                  }
+                >
+                  {inlineSelectionRange.mode === 'selection' && (
+                    <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/20 p-3">
+                      <div className="text-xs font-semibold text-red-700 dark:text-red-400 mb-1.5">
+                        Original Selection
+                      </div>
+                      <div className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
+                        {diffPreview.originalText}
+                      </div>
+                    </div>
+                  )}
+                  <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-3">
+                    <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-1.5">
+                      Proposed AI Output
+                    </div>
+                    <div
+                      className="codexia-ai-prose text-xs leading-relaxed max-h-56 overflow-y-auto"
+                      dangerouslySetInnerHTML={{ __html: diffPreview.rewrittenHtml }}
+                    />
+                  </div>
+                </div>
+
+                {diffPreview.matchedSources && diffPreview.matchedSources.length > 0 && (
+                  <div className="text-[11px] cx-muted">
+                    Context used:{' '}
+                    {diffPreview.matchedSources
+                      .map((s) => (s.reason === 'pinned-context' ? `${s.title} (pinned)` : s.title))
+                      .join(' · ')}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setDiffPreview(null)}
+                    className="px-3.5 py-2 text-xs font-medium cx-muted hover:bg-black/5 dark:hover:bg-white/10 rounded-lg transition-colors min-h-[38px]"
+                  >
+                    Try Another Prompt
+                  </button>
+                  {inlineSelectionRange.mode === 'cursor' ? (
+                    <button
+                      type="button"
+                      onClick={applyDiffInsertAtCursor}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold cx-accent-btn rounded-lg transition-opacity min-h-[38px]"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Insert at Cursor</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={applyDiffInsertAtCursor}
+                        className="px-3.5 py-2 text-xs font-medium border cx-border cx-canvas hover:opacity-90 rounded-lg transition-colors min-h-[38px]"
+                        title="Insert output at your current cursor position without replacing the highlighted text"
+                      >
+                        Insert at Cursor
+                      </button>
+                      <button
+                        type="button"
+                        onClick={applyDiffInsertBelow}
+                        className="px-3.5 py-2 text-xs font-medium border cx-border cx-canvas hover:opacity-90 rounded-lg transition-colors min-h-[38px]"
+                      >
+                        Insert Below
+                      </button>
+                      <button
+                        type="button"
+                        onClick={applyDiffReplace}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold cx-accent-btn rounded-lg transition-opacity min-h-[38px]"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Replace Selection</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        </div>
+      )}
+
+      {/* Floating Text-Selection Formatting Toolbar + "Ask AI" Button */}
+      {editable && selectionBarPos && !inlinePromptOpen && (
+        <div
+          style={{ top: selectionBarPos.top, left: selectionBarPos.left }}
+          onMouseDown={(e) => e.preventDefault()}
+          className="absolute z-30 flex items-center gap-0.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] shadow-lg px-1.5 py-1"
+        >
+          <button
+            type="button"
+            onClick={() => openInlineAskGemini()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] transition-colors whitespace-nowrap shrink-0 mr-1"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Ask AI</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openSaveSnippetFromSelection()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            title="Save highlighted selection as a reusable snippet"
+          >
+            <BookmarkPlus className="w-3.5 h-3.5 text-[#1a73e8] dark:text-blue-400" />
+            <span>Save Snippet</span>
+          </button>
+
+          <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleBold().run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('bold')
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Bold"
+          >
+            <Bold className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleItalic().run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('italic')
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Italic"
+          >
+            <Italic className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleUnderline().run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('underline')
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Underline"
+          >
+            <UnderlineIcon className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleStrike().run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('strike')
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Strikethrough"
+          >
+            <Strikethrough className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleCode().run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('code')
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Inline Code"
+          >
+            <Code className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('heading', { level: 2 })
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Heading 2"
+          >
+            <Heading2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {!editable && editor.isEmpty && (
+        <div className="mb-3 rounded-xl border border-dashed border-[var(--page-border)] bg-[var(--page-callout-bg)] px-4 py-3 text-xs codexia-page-meta flex flex-wrap items-center justify-between gap-2">
+          <span>This page has no content yet.</span>
+          {onRequestEdit && (
+            <button
+              type="button"
+              onClick={onRequestEdit}
+              className="font-semibold text-[var(--page-link)] hover:underline"
+            >
+              Click Edit to start writing
+            </button>
+          )}
+        </div>
+      )}
+
+      {editable && mediaUploadStatus && (
+        <div
+          className={`mb-3 rounded-xl border px-3.5 py-2 text-xs flex items-center justify-between gap-2 ${
+            mediaUploadStatus.kind === 'error'
+              ? 'border-red-300 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
+              : 'border-[var(--cx-accent)]/40 cx-surface cx-heading'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {mediaUploadStatus.kind === 'uploading' && (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--cx-accent)]" />
+            )}
+            <span>{mediaUploadStatus.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMediaUploadStatus(null)}
+            className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10"
+            aria-label="Dismiss"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Main TipTap WYSIWYG Canvas */}
+      <EditorContent editor={editor} />
+
+      {editable && mediaDialogKind && (
+        <MediaInsertModal
+          kind={mediaDialogKind}
+          onClose={() => setMediaDialogKind(null)}
+          onInsert={handleInsertMediaFromDialog}
+        />
+      )}
+
+      {editable && (
+        <SnippetModal
+          open={snippetModalState.open}
+          initialView={snippetModalState.initialView}
+          initialDraft={snippetModalState.initialDraft}
+          snippets={snippets}
+          hasEditorSelection={!editor.state.selection.empty}
+          onCaptureCurrentSelection={captureCurrentSelection}
+          onSaveSnippet={onSaveSnippet}
+          onDeleteSnippet={onDeleteSnippet}
+          onInsertSnippet={(snippet) => insertSnippetAtCursor(snippet)}
+          onClose={() => setSnippetModalState((prev) => ({ ...prev, open: false }))}
+        />
+      )}
+
+      {/* `/` Slash Command Dropdown */}
+      {editable && triggerMenu?.type === 'slash' && (
+        <div
+          style={{ top: triggerMenu.pos.top, left: triggerMenu.pos.left }}
+          className="absolute z-40 w-72 max-h-80 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] shadow-xl p-1.5"
+        >
+          <div className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+            Insert Block
+          </div>
+          {filteredSlashCommands.length === 0 ? (
+            <div className="px-2.5 py-3 text-xs text-slate-500">No matching block commands</div>
+          ) : (
+            filteredSlashCommands.map((cmd, idx) => (
+              <button
+                key={cmd.id}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  executeSlashCommand(cmd);
+                }}
+                className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-left transition-colors ${
+                  idx === selectedIndex
+                    ? 'bg-blue-50 dark:bg-blue-950/50 text-[#1a73e8] dark:text-blue-400'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                }`}
+              >
+                <span className="shrink-0 opacity-85">{cmd.icon}</span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold truncate">{cmd.label}</span>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {cmd.description}
+                  </span>
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* `[[` Internal Wiki Link Autocomplete Dropdown */}
+      {editable && triggerMenu?.type === 'wikilink' && (
+        <div
+          style={{ top: triggerMenu.pos.top, left: triggerMenu.pos.left }}
+          className="absolute z-40 w-72 max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] shadow-xl p-1.5"
+        >
+          <div className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+            Link to Wiki Page
+          </div>
+          {filteredWikiPages.map((p, idx) => (
+            <button
+              key={p.id}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                insertWikiLink(p);
+              }}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
+                idx === selectedIndex
+                  ? 'bg-blue-50 dark:bg-blue-950/50 text-[#1a73e8] dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+              }`}
+            >
+              <span className="text-sm shrink-0">{p.icon || '📄'}</span>
+              <span className="text-xs font-medium truncate">{p.title}</span>
+            </button>
+          ))}
+          {triggerMenu.query.trim().length > 0 && (
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                void handleCreateAndInsertWikiLink(triggerMenu.query.trim());
+              }}
+              className={`w-full flex items-center gap-2 px-2.5 py-2 mt-1 border-t border-slate-100 dark:border-slate-800 rounded-lg text-left text-xs font-medium transition-colors ${
+                selectedIndex === filteredWikiPages.length
+                  ? 'bg-blue-50 dark:bg-blue-950/50 text-[#1a73e8] dark:text-blue-400'
+                  : 'text-[#1a73e8] dark:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Create &amp; link “{triggerMenu.query.trim()}”</span>
+            </button>
+          )}
+          {filteredWikiPages.length === 0 && !triggerMenu.query.trim() && (
+            <div className="px-2.5 py-3 text-xs text-slate-500">No other wiki pages yet</div>
+          )}
+        </div>
+      )}
+
+      {/* Backlinks Section at Bottom of Every Page (styled with Page Sheet variables) */}
+      <section className="cx-backlinks-section mt-14 pt-6 border-t border-[var(--page-border)]">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-xs font-semibold codexia-page-meta flex items-center gap-1.5">
+            <Link2 className="w-3.5 h-3.5" />
+            <span>Backlinks</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">{backlinks.length}</span>
+          </h2>
+        </div>
+
+        {backlinks.length === 0 ? (
+          <p className="text-xs codexia-page-meta">
+            No other pages link to{' '}
+            <span className="font-medium text-[var(--page-normal-color)]">{page.title}</span> yet.
+            Type{' '}
+            <code className="font-mono text-[11px] bg-[var(--page-code-bg)] text-[var(--page-normal-color)] px-1.5 py-0.5 rounded">
+              [[{page.title}
+            </code>{' '}
+            on another page to connect your lore.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {backlinks.map((source) => (
+              <button
+                key={source.id}
+                type="button"
+                onClick={() => onNavigatePage(source.id)}
+                className="group text-left p-3 rounded-lg border border-[var(--page-border)] hover:border-[var(--page-link)] bg-[var(--page-callout-bg)] transition-colors"
+              >
+                <div className="flex items-center gap-2 text-sm font-medium text-[var(--page-h1-color)] group-hover:text-[var(--page-link)]">
+                  <span>{source.icon || '📄'}</span>
+                  <span className="truncate">{source.title}</span>
+                </div>
+                <p className="mt-1 text-xs codexia-page-meta line-clamp-2">
+                  {source.plainText || 'Empty page'}
+                </p>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+});

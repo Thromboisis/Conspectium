@@ -1,0 +1,177 @@
+name: Build Desktop Installers
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-version:
+    name: Check App Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      semver: ${{ steps.version.outputs.semver }}
+      tag: ${{ steps.version.outputs.tag }}
+      should_release: ${{ steps.version.outputs.should_release }}
+      should_build: ${{ steps.version.outputs.should_build }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Read app version (VERSION & package.json) and check existing releases
+        id: version
+        shell: bash
+        run: |
+          read -r VERSION SEMVER SOURCE < <(node -e '
+            const fs = require("fs");
+            const parse = (raw) => {
+              const cleaned = String(raw || "").trim().replace(/^v/i, "");
+              const m = cleaned.match(/^(\d+)\.(\d+)(?:\.(\d+))?$/);
+              if (!m) return null;
+              const major = Number(m[1]), minor = Number(m[2]), patch = m[3] !== undefined ? Number(m[3]) : 0;
+              return {
+                major, minor, patch,
+                display: patch === 0 ? `${major}.${minor}` : `${major}.${minor}.${patch}`,
+                semver: `${major}.${minor}.${patch}`,
+              };
+            };
+            const cmp = (a, b) => (a.major - b.major) || (a.minor - b.minor) || (a.patch - b.patch);
+            const fromFile = fs.existsSync("VERSION") ? parse(fs.readFileSync("VERSION", "utf8")) : null;
+            const fromPkg = fs.existsSync("package.json") ? parse(JSON.parse(fs.readFileSync("package.json", "utf8")).version) : null;
+            if (!fromFile && !fromPkg) {
+              console.error("::error::No valid version found in VERSION or package.json.");
+              process.exit(1);
+            }
+            let chosen = fromFile || fromPkg;
+            let source = fromFile ? "VERSION" : "package.json";
+            if (fromFile && fromPkg && cmp(fromPkg, fromFile) > 0) {
+              chosen = fromPkg;
+              source = "package.json";
+            }
+            console.log(`${chosen.display} ${chosen.semver} ${source}`);
+          ')
+
+          if [[ -z "$VERSION" || -z "$SEMVER" ]]; then
+            echo "::error::Failed to resolve app version from VERSION or package.json."
+            exit 1
+          fi
+
+          TAG="v${VERSION}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            SHOULD_RELEASE="false"
+          else
+            SHOULD_RELEASE="true"
+          fi
+
+          if [[ "$SHOULD_RELEASE" == "true" || "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            SHOULD_BUILD="true"
+          else
+            SHOULD_BUILD="false"
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "semver=${SEMVER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Conspectium Version Check"
+            echo "- **Resolved version:** \`${VERSION}\` (from \`${SOURCE}\`, release tag \`${TAG}\`, installer SemVer \`${SEMVER}\`)"
+            if [[ "$SHOULD_RELEASE" == "true" ]]; then
+              echo "- **Action:** New version detected — building installers and publishing GitHub Release \`${TAG}\`."
+            elif [[ "$SHOULD_BUILD" == "true" ]]; then
+              echo "- **Action:** Tag \`${TAG}\` already exists — manual run will build installer artifacts without overwriting the release."
+            else
+              echo "- **Action:** Tag \`${TAG}\` is already released — skipping installer build. Bump \`VERSION\` or \`package.json\` to publish a new release."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build (${{ matrix.os }})
+    needs: check-version
+    if: needs.check-version.outputs.should_build == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+          - os: macos-latest
+            platform: mac
+          - os: ubuntu-latest
+            platform: linux
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Sync VERSION and package.json before packaging
+        shell: bash
+        env:
+          DISPLAY_VERSION: ${{ needs.check-version.outputs.version }}
+          INSTALLER_SEMVER: ${{ needs.check-version.outputs.semver }}
+        run: |
+          printf '%s\n' "$DISPLAY_VERSION" > VERSION
+          npm version "$INSTALLER_SEMVER" --no-git-tag-version --allow-same-version
+
+      - name: Build web UI and embedded server bundle
+        run: npm run build:desktop
+
+      - name: Package desktop installer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --${{ matrix.platform }} --publish never
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: conspectium-${{ matrix.platform }}-installers
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.AppImage
+            release/*.deb
+            release/*.yml
+            release/*.blockmap
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [check-version, build]
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform installers
+        uses: actions/download-artifact@v8
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release with installers
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.check-version.outputs.tag }}
+          name: Conspectium ${{ needs.check-version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: release-artifacts/*

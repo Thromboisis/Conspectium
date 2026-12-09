@@ -1,0 +1,1351 @@
+import 'dotenv/config';
+import crypto from 'crypto';
+import express from 'express';
+import type http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import type { CustomThemeDefinition, ThemeId } from './src/types/wiki';
+import { DEFAULT_STYLE_SET_ID, getAllStyleSets } from './src/lib/pageStyleUtils';
+import {
+  formatAiError,
+  generateAiCompletion,
+  getActiveAiInfo,
+  sanitizeModelId,
+  type AiChatTurn,
+} from './server/aiProvider';
+import {
+  buildLocalContextualWikiContext,
+  buildSummaryFirstContext,
+  parseAiLookupRequest,
+  resolveMentionedPageIds,
+} from './server/contextualSearch';
+import {
+  getActiveEnvFilePath,
+  reloadEnvFileIfChanged,
+  startEnvFileWatcher,
+} from './server/envReload';
+import { refreshAiLoreSummaries, syncLocalLoreIndex } from './server/summaryIndex';
+import {
+  createNewProject,
+  createPage,
+  createRevision,
+  deleteAiChatSession,
+  deleteAiInlineHistoryEntry,
+  deletePages,
+  deleteServerCustomTheme,
+  deleteSnippet,
+  deployExampleProject,
+  getActiveDataDir,
+  getPage,
+  getServerCustomThemes,
+  getServerDefaultTheme,
+  isDataDirLockedByEnv,
+  isValidMediaFilename,
+  listAiChatSessions,
+  listAiInlineHistory,
+  listRevisions,
+  listSnippets,
+  loadWorkspace,
+  openExistingProject,
+  recordAiInlineHistory,
+  reorderPages,
+  resolveMediaFilePath,
+  saveAiChatSession,
+  saveMediaFile,
+  saveServerCustomTheme,
+  saveSnippet,
+  setProjectFolder,
+  setServerDefaultAiModel,
+  setServerDefaultTheme,
+  updatePage,
+  updateWorkspaceName,
+  updateWorkspaceStyles,
+} from './server/localStore';
+import { createCollabServer } from './server/collabServer';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const SESSION_SIGNING_KEY = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+
+function getConfiguredAppPassword(): string {
+  return (process.env.APP_PASSWORD || '').trim();
+}
+
+function isPasswordProtected(): boolean {
+  return getConfiguredAppPassword().length > 0;
+}
+
+function verifyPassword(candidate: string): boolean {
+  const expected = getConfiguredAppPassword();
+  if (!expected) return true;
+  const a = crypto.createHash('sha256').update(String(candidate || '')).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function issueSessionToken(): string {
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = `${expiresAt}.${nonce}`;
+  const sig = crypto.createHmac('sha256', SESSION_SIGNING_KEY).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token: string | undefined): boolean {
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  const [expStr, nonce, sig] = parts;
+  const expiresAt = Number(expStr);
+  if (!Number.isFinite(expiresAt) || Date.now() > expiresAt) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(`${expStr}.${nonce}`)
+    .digest('hex');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function extractBearerToken(req: express.Request): string | undefined {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return undefined;
+  return header.slice(7).trim();
+}
+
+function requireAppAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  if (!isPasswordProtected()) {
+    next();
+    return;
+  }
+  const token = extractBearerToken(req);
+  if (!verifySessionToken(token)) {
+    res.status(401).json({ error: 'Authentication required. Please enter your workspace password.' });
+    return;
+  }
+  next();
+}
+
+const MEDIA_URL_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+
+function issueMediaSignature(filename: string): { msig: string; mexp: string } {
+  const mexp = String(Date.now() + MEDIA_URL_TTL_MS);
+  const msig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(`media:${filename}:${mexp}`)
+    .digest('hex');
+  return { msig, mexp };
+}
+
+function verifyMediaSignature(filename: string, msigRaw: unknown, mexpRaw: unknown): boolean {
+  if (typeof msigRaw !== 'string' || typeof mexpRaw !== 'string') return false;
+  if (!/^\d{10,16}$/.test(mexpRaw)) return false;
+  const exp = Number(mexpRaw);
+  if (!Number.isFinite(exp) || Date.now() > exp) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(`media:${filename}:${mexpRaw}`)
+    .digest('hex');
+  const a = Buffer.from(msigRaw, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export interface StartCodexiaServerOptions {
+  port?: number;
+  host?: string;
+  distDir?: string;
+  allowPortFallback?: boolean;
+  allowExternalAccess?: boolean;
+}
+
+export interface CodexiaServerStatus {
+  hasActiveProject: boolean;
+  projectName: string;
+  dataDir: string;
+  dataDirLocked: boolean;
+  pageCount: number;
+  envFilePath: string;
+  envFileExists: boolean;
+  passwordProtected: boolean;
+  allowExternalAccess: boolean;
+  bindHost: string;
+  defaultTheme: ThemeId;
+  customThemes: CustomThemeDefinition[];
+  defaultStyleSetId: string;
+  styleSets: Array<{ id: string; name: string; builtIn: boolean }>;
+  ai: ReturnType<typeof getActiveAiInfo>;
+}
+
+export interface CodexiaServerHandle {
+  port: number;
+  close: () => void;
+  getStatus: () => CodexiaServerStatus;
+  reloadEnv: () => CodexiaServerStatus;
+  setProjectFolder: (targetDir: string, copyExistingData?: boolean) => CodexiaServerStatus;
+  createNewProject: (targetDir: string, workspaceName?: string) => CodexiaServerStatus;
+  openExistingProject: (targetDir: string) => CodexiaServerStatus;
+  deployExampleProject: (targetDir?: string) => CodexiaServerStatus;
+  setDefaultTheme: (theme: string) => CodexiaServerStatus;
+  saveCustomTheme: (themeInput: unknown) => {
+    theme: CustomThemeDefinition;
+    status: CodexiaServerStatus;
+  };
+  deleteCustomTheme: (themeId: string) => CodexiaServerStatus;
+  setDefaultPageStyle: (styleSetId: string) => CodexiaServerStatus;
+  setDefaultAiModel: (model: string) => CodexiaServerStatus;
+  setAllowExternalAccess: (allow: boolean) => Promise<CodexiaServerStatus>;
+}
+
+function isLoopbackAddress(addr: string | undefined): boolean {
+  if (!addr) return false;
+  return (
+    addr === '127.0.0.1' ||
+    addr === '::1' ||
+    addr === '::ffff:127.0.0.1' ||
+    addr.startsWith('127.')
+  );
+}
+
+export async function startCodexiaServer(
+  options: StartCodexiaServerOptions = {}
+): Promise<CodexiaServerHandle> {
+  startEnvFileWatcher();
+
+  let currentAllowExternal =
+    typeof options.allowExternalAccess === 'boolean'
+      ? options.allowExternalAccess
+      : options.host !== '127.0.0.1';
+  let currentBindHost = options.host || (currentAllowExternal ? '0.0.0.0' : '127.0.0.1');
+
+  const app = express();
+  app.use(express.json({ limit: '6mb' }));
+
+  // Defense-in-depth guard: block non-loopback sockets whenever external access is turned off
+  app.use((req, res, next) => {
+    if (!currentAllowExternal && !isLoopbackAddress(req.socket.remoteAddress)) {
+      res.status(403).json({
+        error: 'External access is disabled. Enable it in the Conspectium Server Control Panel.',
+      });
+      return;
+    }
+    next();
+  });
+
+  const blockWebServerAdmin: express.RequestHandler = (_req, res) => {
+    res.status(403).json({
+      error:
+        'Project and server settings are managed exclusively through the Conspectium Server Control Panel.',
+    });
+  };
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  const getProjectKey = (dir: string | null): string =>
+    dir ? crypto.createHash('sha256').update(dir).digest('hex').slice(0, 12) : '';
+
+  const collabServer = createCollabServer({
+    isPasswordProtected,
+    verifySessionToken,
+    isExternalAccessAllowed: () => currentAllowExternal,
+    isLoopbackAddress,
+    getProjectKey: () => getProjectKey(getActiveDataDir()),
+  });
+
+  // Public non-secret config endpoint (auto-checks .env for live updates)
+  app.get('/api/config', (req, res) => {
+    reloadEnvFileIfChanged();
+    const protectedMode = isPasswordProtected();
+    const authenticated = !protectedMode || verifySessionToken(extractBearerToken(req));
+    const activeDir = getActiveDataDir();
+    const defaultStyleSetId =
+      authenticated && activeDir
+        ? loadWorkspace().profile?.defaultStyleSetId || DEFAULT_STYLE_SET_ID
+        : undefined;
+    res.json({
+      passwordProtected: protectedMode,
+      authenticated,
+      hasActiveProject: Boolean(activeDir),
+      projectKey: getProjectKey(activeDir),
+      desktopManaged: true,
+      defaultTheme: getServerDefaultTheme(),
+      customThemes: getServerCustomThemes(),
+      defaultStyleSetId,
+      dataDir: '',
+      dataDirLocked: true,
+      envFilePath: '',
+      envFileExists: false,
+      ai: getActiveAiInfo(),
+    });
+  });
+
+  // Manual .env reload trigger (managed exclusively in Server Control Panel)
+  app.post('/api/config/reload-env', requireAppAuth, blockWebServerAdmin);
+
+  // Optional self-hosted password unlock
+  app.post('/api/auth/login', (req, res) => {
+    reloadEnvFileIfChanged();
+    if (!isPasswordProtected()) {
+      res.json({ ok: true, token: '' });
+      return;
+    }
+    const { password } = req.body as { password?: string };
+    if (!verifyPassword(String(password || ''))) {
+      res.status(401).json({ error: 'Incorrect password.' });
+      return;
+    }
+    res.json({ ok: true, token: issueSessionToken() });
+  });
+
+  // =========================================================================
+  // LOCAL FILESYSTEM WORKSPACE ROUTES
+  // =========================================================================
+  app.get('/api/workspace', requireAppAuth, (_req, res) => {
+    try {
+      reloadEnvFileIfChanged();
+      const data = loadWorkspace();
+      res.json({
+        ...data,
+        snippets: data.hasActiveProject ? listSnippets() : [],
+        projectKey: getProjectKey(getActiveDataDir()),
+        dataDir: '',
+        dataDirLocked: true,
+        desktopManaged: true,
+        defaultTheme: getServerDefaultTheme(),
+        customThemes: getServerCustomThemes(),
+        envFilePath: '',
+        ai: getActiveAiInfo(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load local workspace.',
+      });
+    }
+  });
+
+  app.put('/api/workspace/meta', requireAppAuth, (req, res) => {
+    try {
+      const { workspaceName } = req.body as { workspaceName?: string };
+      const profile = updateWorkspaceName(String(workspaceName || ''));
+      collabServer.broadcastWorkspaceEvent({ type: 'workspace:meta-updated', profile });
+      res.json({ profile });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update workspace name.',
+      });
+    }
+  });
+
+  // Project creation, opening, example deployment, and host browsing are restricted to the Desktop Server Control Panel
+  app.get('/api/fs/browse', requireAppAuth, blockWebServerAdmin);
+  app.post('/api/workspace/folder', requireAppAuth, blockWebServerAdmin);
+  app.post('/api/workspace/new', requireAppAuth, blockWebServerAdmin);
+  app.post('/api/workspace/open', requireAppAuth, blockWebServerAdmin);
+  app.post('/api/workspace/deploy-example', requireAppAuth, blockWebServerAdmin);
+
+  app.put('/api/workspace/styles', requireAppAuth, (req, res) => {
+    try {
+      const body = req.body as {
+        styleSets?: unknown[];
+        defaultStyleSetId?: string;
+      };
+      const profile = updateWorkspaceStyles({
+        styleSets: body.styleSets,
+        defaultStyleSetId: body.defaultStyleSetId,
+      });
+      collabServer.broadcastWorkspaceEvent({ type: 'styles:updated', profile });
+      res.json({ profile });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update page style sets.',
+      });
+    }
+  });
+
+  app.get('/api/snippets', requireAppAuth, (_req, res) => {
+    try {
+      res.json({ snippets: listSnippets() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to load snippets.',
+      });
+    }
+  });
+
+  app.post('/api/snippets', requireAppAuth, (req, res) => {
+    try {
+      const body = req.body as {
+        id?: string;
+        name?: string;
+        description?: string;
+        contentHtml?: string;
+        plainText?: string;
+      };
+      const snippet = saveSnippet({
+        id: body.id,
+        name: String(body.name || ''),
+        description: body.description,
+        contentHtml: String(body.contentHtml || ''),
+        plainText: body.plainText,
+      });
+      const snippets = listSnippets();
+      collabServer.broadcastWorkspaceEvent({ type: 'snippets:updated', snippets });
+      res.status(201).json({ snippet, snippets });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to save snippet.',
+      });
+    }
+  });
+
+  app.delete('/api/snippets/:snippetId', requireAppAuth, (req, res) => {
+    try {
+      const snippets = deleteSnippet(req.params.snippetId);
+      collabServer.broadcastWorkspaceEvent({ type: 'snippets:updated', snippets });
+      res.json({ ok: true, snippets });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete snippet.',
+      });
+    }
+  });
+
+  app.post('/api/pages', requireAppAuth, (req, res) => {
+    try {
+      const body = req.body as {
+        id?: string;
+        title?: string;
+        icon?: string;
+        kind?: 'collection' | 'page';
+        parentId?: string;
+        order?: number;
+        contentHtml?: string;
+        plainText?: string;
+        linkedPageIds?: string[];
+      };
+      const page = createPage({
+        id: body.id,
+        title: String(body.title || 'Untitled Page'),
+        icon: String(body.icon ?? '📄'),
+        kind: body.kind === 'collection' ? 'collection' : 'page',
+        parentId: String(body.parentId || ''),
+        order: Number(body.order) || 0,
+        contentHtml: String(body.contentHtml || '<p></p>'),
+        plainText: String(body.plainText || ''),
+        linkedPageIds: Array.isArray(body.linkedPageIds) ? body.linkedPageIds : [],
+      });
+      collabServer.broadcastWorkspaceEvent({ type: 'page:created', page });
+      res.status(201).json({ page });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to create page.',
+      });
+    }
+  });
+
+  app.get('/api/pages/:pageId', requireAppAuth, (req, res) => {
+    try {
+      const page = getPage(req.params.pageId);
+      if (!page) {
+        res.status(404).json({ error: 'Page not found.' });
+        return;
+      }
+      res.json({ page });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to load page.',
+      });
+    }
+  });
+
+  app.put('/api/pages/:pageId', requireAppAuth, (req, res) => {
+    try {
+      const { pageId } = req.params;
+      const body = req.body as {
+        title?: string;
+        icon?: string;
+        contentHtml?: string;
+        plainText?: string;
+        linkedPageIds?: string[];
+        styleSetId?: string | null;
+      };
+      const page = updatePage(pageId, body);
+      collabServer.broadcastWorkspaceEvent({
+        type: 'page:meta-updated',
+        page: {
+          id: page.id,
+          title: page.title,
+          icon: page.icon,
+          styleSetId: page.styleSetId,
+          plainText: page.plainText,
+          linkedPageIds: page.linkedPageIds,
+          updatedAt: page.updatedAt,
+        },
+      });
+      res.json({ page });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update page.',
+      });
+    }
+  });
+
+  app.post('/api/pages/reorder', requireAppAuth, (req, res) => {
+    try {
+      const { moves } = req.body as {
+        moves?: Array<{ pageId: string; parentId: string; order: number }>;
+      };
+      if (!Array.isArray(moves)) {
+        res.status(400).json({ error: 'moves array is required.' });
+        return;
+      }
+      reorderPages(moves);
+      collabServer.broadcastWorkspaceEvent({ type: 'pages:reordered', moves });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to reorder pages.',
+      });
+    }
+  });
+
+  app.delete('/api/pages/:pageId', requireAppAuth, (req, res) => {
+    try {
+      const { pageId } = req.params;
+      const { descendantIds } = (req.body || {}) as { descendantIds?: string[] };
+      const allIds = Array.isArray(descendantIds) && descendantIds.length > 0
+        ? descendantIds
+        : [pageId];
+      deletePages(allIds);
+      collabServer.evictPages(allIds);
+      collabServer.broadcastWorkspaceEvent({ type: 'pages:deleted', ids: allIds });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete page.',
+      });
+    }
+  });
+
+  app.get('/api/pages/:pageId/revisions', requireAppAuth, (req, res) => {
+    try {
+      const revisions = listRevisions(req.params.pageId);
+      res.json({ revisions });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to load revisions.',
+      });
+    }
+  });
+
+  app.post('/api/pages/:pageId/revisions', requireAppAuth, (req, res) => {
+    try {
+      const { title, contentHtml, summary } = req.body as {
+        title?: string;
+        contentHtml?: string;
+        summary?: string;
+      };
+      const revision = createRevision({
+        pageId: req.params.pageId,
+        title: String(title || 'Untitled Page'),
+        contentHtml: String(contentHtml || ''),
+        summary: String(summary || 'Saved snapshot'),
+      });
+      res.status(201).json({ revision });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to save revision.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // LOCAL PROJECT MEDIA UPLOAD & STREAMING ROUTES
+  // =========================================================================
+  const mediaUploadRawParser = express.raw({
+    type: ['image/*', 'video/*', 'application/octet-stream'],
+    limit: '62mb',
+  });
+
+  app.post('/api/media/upload', requireAppAuth, (req, res) => {
+    mediaUploadRawParser(req, res, (parseErr) => {
+      if (parseErr) {
+        const status = (parseErr as { status?: number })?.status === 413 ? 413 : 400;
+        res.status(status).json({
+          error:
+            status === 413
+              ? 'Uploaded file exceeds the maximum allowed media size (60 MB for video, 15 MB for images).'
+              : parseErr instanceof Error
+                ? parseErr.message
+                : 'Invalid media upload payload.',
+        });
+        return;
+      }
+
+      try {
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const contentType = String(req.headers['content-type'] || '');
+        let originalName = '';
+        const rawHeaderName = req.headers['x-file-name'];
+        if (typeof rawHeaderName === 'string' && rawHeaderName.trim()) {
+          try {
+            originalName = decodeURIComponent(rawHeaderName.trim());
+          } catch {
+            originalName = rawHeaderName.trim();
+          }
+        }
+        const saved = saveMediaFile({
+          buffer,
+          mimeType: contentType,
+          originalName,
+        });
+        res.status(201).json(saved);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Failed to store uploaded media file.',
+        });
+      }
+    });
+  });
+
+  app.post('/api/media/sign', requireAppAuth, (req, res) => {
+    try {
+      const rawList = Array.isArray((req.body as { filenames?: unknown })?.filenames)
+        ? ((req.body as { filenames: unknown[] }).filenames.slice(0, 50) as unknown[])
+        : [];
+      const urls: Record<string, string> = {};
+      const protectedMode = isPasswordProtected();
+      for (const item of rawList) {
+        const name = typeof item === 'string' ? item.trim() : '';
+        if (!isValidMediaFilename(name)) continue;
+        if (!protectedMode) {
+          urls[name] = `/api/media/${name}`;
+        } else {
+          const { msig, mexp } = issueMediaSignature(name);
+          urls[name] = `/api/media/${name}?msig=${encodeURIComponent(msig)}&mexp=${encodeURIComponent(mexp)}`;
+        }
+      }
+      res.json({ urls });
+    } catch {
+      res.status(400).json({ error: 'Unable to sign media URLs.' });
+    }
+  });
+
+  app.get('/api/media/:filename', (req, res) => {
+    try {
+      const filename = String(req.params.filename || '').trim();
+      if (!isValidMediaFilename(filename)) {
+        res.status(404).json({ error: 'Media file not found.' });
+        return;
+      }
+
+      if (isPasswordProtected()) {
+        const bearerOk = verifySessionToken(extractBearerToken(req));
+        const sigOk = verifyMediaSignature(filename, req.query.msig, req.query.mexp);
+        if (!bearerOk && !sigOk) {
+          res.status(401).json({ error: 'Authentication required to view workspace media.' });
+          return;
+        }
+      }
+
+      const { filePath, mimeType } = resolveMediaFilePath(filename);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader(
+        'Cache-Control',
+        isPasswordProtected() ? 'private, max-age=3600' : 'public, max-age=31536000, immutable'
+      );
+      res.sendFile(filePath);
+    } catch {
+      res.status(404).json({ error: 'Media file not found.' });
+    }
+  });
+
+  // =========================================================================
+  // SUMMARIZED LORE INDEX ROUTES
+  // =========================================================================
+  app.get('/api/index', requireAppAuth, (_req, res) => {
+    try {
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Conspectium project is currently open.' });
+        return;
+      }
+      const { status } = syncLocalLoreIndex(loaded.pages, loaded.dataDir);
+      res.json({ status });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to read lore summary index.',
+      });
+    }
+  });
+
+  app.post('/api/index/refresh', requireAppAuth, async (req, res) => {
+    try {
+      reloadEnvFileIfChanged();
+      const { force } = (req.body || {}) as { force?: boolean };
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Conspectium project is currently open.' });
+        return;
+      }
+      const result = await refreshAiLoreSummaries({
+        pages: loaded.pages,
+        force: Boolean(force),
+        dataDir: loaded.dataDir,
+      });
+      res.json(result);
+    } catch (err) {
+      const formatted = formatAiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // =========================================================================
+  // AI-AGNOSTIC CO-WRITER ROUTES WITH SUMMARIZED INDEX + TWO-STEP LOOKUP
+  // =========================================================================
+  const buildChatSystemInstruction = (params: {
+    contextBlock: string;
+    allowLookupProtocol: boolean;
+    strictSummaryOnly?: boolean;
+  }): string => {
+    const lines = [
+      'You are the integrated AI Co-Writer inside Conspectium, a local-first worldbuilding wiki.',
+      'Help the author brainstorm, expand lore, build structured tables, draft full wiki pages, and keep continuity consistent.',
+      'Guidelines:',
+      '- Review the provided Summarized Wiki Lore Index and any full articles carefully before drafting so names, factions, realms, dates, and mechanics stay consistent. Explicitly flag any lore contradictions if the request conflicts with existing articles.',
+      '- Whenever PINNED REFERENCE & GUIDELINE PAGES are provided (such as writing style guides, tone rules, or reference lore), strictly follow and apply those guidelines and details in your response.',
+      '- Reference existing wiki pages using exact [[Page Title]] double-bracket syntax whenever you mention them so the author can insert live clickable links.',
+      '- Format responses in clean Markdown (##/### headings, bullet lists, > callout blockquotes, and GitHub-Flavored Markdown tables whenever comparison tables, stat blocks, or timelines fit).',
+      '- When the author asks you to reformat, restructure, or apply heading styles across the currently open page, output ONLY the complete updated page content in clean Markdown (with no conversational intro or outro) so they can apply it directly with "Replace Current Page".',
+      '- Keep prose evocative, crisp, and concrete.',
+    ];
+
+    if (params.allowLookupProtocol) {
+      lines.push(
+        '',
+        'TWO-STEP ON-DEMAND LOOKUP PROTOCOL:',
+        '- You currently have the FULL TEXT of the currently open page (if any), any PINNED REFERENCE PAGES, and compact SUMMARIES of all other wiki pages.',
+        '- If the summaries, pinned reference pages, and open page are sufficient to give an accurate, helpful answer, respond normally right away.',
+        '- ONLY if you genuinely need the full text of 1 to 5 specific other pages from the index (for exact quotes, table numbers, detailed faction/character rules, or deep continuity checking), respond with NOTHING ELSE except this exact XML+JSON block:',
+        '<codexia_lookup>',
+        '{"pages": ["exact-page-id-or-title"], "reason": "One concise sentence explaining what detail you want to check in these full pages."}',
+        '</codexia_lookup>',
+        '- Never request pages marked "(OPEN NOW — FULL TEXT BELOW)" or "(PINNED REFERENCE — FULL TEXT BELOW)" because you already have them.',
+        '- Do not include prose before or after <codexia_lookup> when requesting pages.'
+      );
+    } else if (params.strictSummaryOnly) {
+      lines.push(
+        '- The author chose to answer using only the summarized index, pinned reference pages, and open page. Do NOT output <codexia_lookup>. Give your best complete answer directly.'
+      );
+    } else {
+      lines.push(
+        '- All requested full wiki articles have now been provided below. Do NOT output <codexia_lookup>. Give your complete final answer directly.'
+      );
+    }
+
+    if (params.contextBlock) {
+      lines.push('', params.contextBlock);
+    }
+    return lines.join('\n');
+  };
+
+  const handleAiChat: express.RequestHandler = async (req, res) => {
+    try {
+      reloadEnvFileIfChanged();
+      const {
+        messages,
+        currentPageId,
+        useFullWikiContext,
+        lookupMode,
+        approvedPageIds,
+        contextPageIds,
+        skipLookup,
+        model: requestedModel,
+      } = req.body as {
+        messages?: AiChatTurn[];
+        currentPageId?: string | null;
+        useFullWikiContext?: boolean;
+        lookupMode?: 'ask-first' | 'auto';
+        approvedPageIds?: string[];
+        contextPageIds?: string[];
+        skipLookup?: boolean;
+        model?: string;
+      };
+
+      if (!Array.isArray(messages) || messages.length === 0) {
+        res.status(400).json({ error: 'At least one message is required.' });
+        return;
+      }
+
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Conspectium project is currently open.' });
+        return;
+      }
+      const { dataDir, pages } = loaded;
+      const { index: loreIndex } = syncLocalLoreIndex(pages, dataDir);
+      const effectiveLookupMode = lookupMode === 'auto' ? 'auto' : 'ask-first';
+      const trimmedMessages: AiChatTurn[] = messages.slice(-16).map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: String(m.content || '').slice(0, 16000),
+      }));
+
+      const latestUserContent =
+        [...trimmedMessages].reverse().find((m) => m.role === 'user')?.content || '';
+      const mentionedPageIds = resolveMentionedPageIds(latestUserContent, pages, currentPageId);
+      const explicitPinnedIds = Array.isArray(contextPageIds)
+        ? contextPageIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
+      const pinnedContextPageIds = Array.from(new Set([...explicitPinnedIds, ...mentionedPageIds])).slice(
+        0,
+        5
+      );
+      const pinnedSet = new Set(pinnedContextPageIds);
+
+      const aiInfo = getActiveAiInfo();
+      const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;
+      const hasApprovedSelection = Array.isArray(approvedPageIds) && approvedPageIds.length > 0;
+      const otherPagesExist = pages.some((p) => p.id !== currentPageId && !pinnedSet.has(p.id));
+      const allowPass1Lookup =
+        Boolean(useFullWikiContext) && otherPagesExist && !hasApprovedSelection && !skipLookup;
+
+      // Pass 1 (or Pass 2 when approvedPageIds / skipLookup are explicitly sent by the user)
+      const retrieval = buildSummaryFirstContext({
+        currentPageId,
+        allPages: pages,
+        loreIndex,
+        useFullWikiContext: Boolean(useFullWikiContext),
+        pinnedContextPageIds,
+        requestedFullPageIds: hasApprovedSelection ? approvedPageIds : [],
+      });
+
+      const systemInstruction = buildChatSystemInstruction({
+        contextBlock: retrieval.contextBlock,
+        allowLookupProtocol: allowPass1Lookup,
+        strictSummaryOnly: Boolean(skipLookup),
+      });
+
+      const firstReply = await generateAiCompletion({
+        systemInstruction,
+        messages: trimmedMessages,
+        model: effectiveModel,
+      });
+
+      if (allowPass1Lookup) {
+        const rawLookupRequest = parseAiLookupRequest({
+          rawReply: firstReply,
+          allPages: pages,
+          currentPageId,
+          loreIndex,
+        });
+        const lookupRequest = rawLookupRequest
+          ? {
+              ...rawLookupRequest,
+              pages: rawLookupRequest.pages.filter((p) => !pinnedSet.has(p.id)),
+            }
+          : null;
+
+        if (lookupRequest && lookupRequest.pages.length > 0) {
+          // Ask-First Mode (default): pause and let the author approve/uncheck requested pages
+          if (effectiveLookupMode === 'ask-first') {
+            res.json({
+              status: 'needs_approval',
+              reply: '',
+              lookupRequest,
+              matchedSources: retrieval.matchedSources,
+              totalPagesInWiki: retrieval.totalPagesInWiki,
+              estimatedCharsSent: retrieval.estimatedCharsSent,
+              fullWikiChars: retrieval.fullWikiChars,
+              providerLabel: aiInfo.providerLabel,
+              model: effectiveModel,
+            });
+            return;
+          }
+
+          // Auto-Fetch Mode: immediately load requested full pages and run Pass 2 seamlessly
+          const requestedIds = lookupRequest.pages.map((p) => p.id);
+          const pass2Retrieval = buildSummaryFirstContext({
+            currentPageId,
+            allPages: pages,
+            loreIndex,
+            useFullWikiContext: true,
+            pinnedContextPageIds,
+            requestedFullPageIds: requestedIds,
+          });
+          const pass2System = buildChatSystemInstruction({
+            contextBlock: pass2Retrieval.contextBlock,
+            allowLookupProtocol: false,
+          });
+          const finalReply = await generateAiCompletion({
+            systemInstruction: pass2System,
+            messages: trimmedMessages,
+            model: effectiveModel,
+          });
+
+          res.json({
+            status: 'final',
+            reply: finalReply,
+            matchedSources: pass2Retrieval.matchedSources,
+            totalPagesInWiki: pass2Retrieval.totalPagesInWiki,
+            estimatedCharsSent: retrieval.estimatedCharsSent + pass2Retrieval.estimatedCharsSent,
+            fullWikiChars: pass2Retrieval.fullWikiChars,
+            providerLabel: aiInfo.providerLabel,
+            model: effectiveModel,
+            lookupReason: lookupRequest.reason,
+            autoFetchedCount: requestedIds.length,
+          });
+          return;
+        }
+      }
+
+      // Guard against accidental raw <codexia_lookup> leakage if all requested pages were invalid
+      const cleanedReply = firstReply
+        .replace(/<codexia_lookup>[\s\S]*?<\/codexia_lookup>/gi, '')
+        .trim();
+
+      res.json({
+        status: 'final',
+        reply: cleanedReply || firstReply,
+        matchedSources: retrieval.matchedSources,
+        totalPagesInWiki: retrieval.totalPagesInWiki,
+        estimatedCharsSent: retrieval.estimatedCharsSent,
+        fullWikiChars: retrieval.fullWikiChars,
+        providerLabel: aiInfo.providerLabel,
+        model: effectiveModel,
+      });
+    } catch (err) {
+      const formatted = formatAiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  };
+
+  const handleAiInline: express.RequestHandler = async (req, res) => {
+    try {
+      reloadEnvFileIfChanged();
+      const {
+        selectedText,
+        surroundingContext,
+        instruction,
+        currentPageId,
+        currentPageTitle,
+        useFullWikiContext,
+        contextPageIds,
+        model: requestedModel,
+      } = req.body as {
+        selectedText?: string;
+        surroundingContext?: string;
+        instruction?: string;
+        currentPageId?: string | null;
+        currentPageTitle?: string;
+        useFullWikiContext?: boolean;
+        contextPageIds?: string[];
+        model?: string;
+      };
+
+      const trimmedSelection = typeof selectedText === 'string' ? selectedText.trim() : '';
+      const trimmedSurrounding =
+        typeof surroundingContext === 'string' ? surroundingContext.trim().slice(0, 2000) : '';
+
+      if (!instruction || !instruction.trim()) {
+        res.status(400).json({ error: 'An instruction is required.' });
+        return;
+      }
+
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Conspectium project is currently open.' });
+        return;
+      }
+      const { dataDir, pages } = loaded;
+      const { index: loreIndex } = syncLocalLoreIndex(pages, dataDir);
+      const mentionedPageIds = resolveMentionedPageIds(instruction, pages, currentPageId);
+      const explicitPinnedIds = Array.isArray(contextPageIds)
+        ? contextPageIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
+      const pinnedContextPageIds = Array.from(new Set([...explicitPinnedIds, ...mentionedPageIds])).slice(
+        0,
+        5
+      );
+
+      const retrieval = buildLocalContextualWikiContext({
+        query: `${instruction} ${(trimmedSelection || trimmedSurrounding).slice(0, 600)}`,
+        currentPageId,
+        allPages: pages,
+        loreIndex,
+        useContextualWikiSearch: Boolean(useFullWikiContext),
+        pinnedContextPageIds,
+        maxPages: 5,
+        maxContextChars: 11000,
+      });
+
+      const isDraftAtCursor = trimmedSelection.length === 0;
+      const systemInstruction = [
+        'You are an inline editorial co-writer for a worldbuilding wiki.',
+        isDraftAtCursor
+          ? 'Draft new wiki content to be inserted directly at the author cursor position according to the author instruction.'
+          : 'Transform, expand, or restructure the selected excerpt according to the author instruction.',
+        'CRITICAL OUTPUT RULES:',
+        isDraftAtCursor
+          ? '- Output ONLY the finished Markdown content to insert at the cursor. Do NOT include conversational filler, greetings, or explanations before or after the content.'
+          : '- Output ONLY the finished replacement content in clean Markdown. Do NOT include conversational filler, greetings, or explanations before or after the content.',
+        '- Whenever PINNED REFERENCE & GUIDELINE PAGES are provided (such as writing style guides, tone rules, or reference lore), strictly follow and apply those guidelines when rephrasing, rewriting, or drafting.',
+        '- If the user asks for a table (e.g., comparison table, blue-header table, stat table), output a clean GitHub-Flavored Markdown table with clear headers.',
+        '- Preserve consistency with the provided relevant wiki articles and use [[Page Title]] links when referencing existing pages.',
+        retrieval.contextBlock ? `\n${retrieval.contextBlock}` : '',
+      ].join('\n');
+
+      const prompt = isDraftAtCursor
+        ? [
+            `Target page: "${currentPageTitle || 'Untitled Page'}"`,
+            trimmedSurrounding
+              ? `Text immediately surrounding the cursor:\n"""\n${trimmedSurrounding}\n"""`
+              : 'Cursor is placed in the page body where new content will be inserted.',
+            `Author instruction: ${instruction.slice(0, 2000)}`,
+          ].join('\n\n')
+        : `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${trimmedSelection.slice(0, 12000)}\n"""\n\nAuthor instruction: ${instruction.slice(0, 2000)}`;
+
+      const aiInfo = getActiveAiInfo();
+      const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;
+
+      const rewrittenMarkdown = await generateAiCompletion({
+        systemInstruction,
+        messages: [{ role: 'user', content: prompt }],
+        model: effectiveModel,
+      });
+
+      let historyEntry = null;
+      try {
+        historyEntry = recordAiInlineHistory({
+          pageId: currentPageId || null,
+          pageTitle: currentPageTitle || 'Untitled Page',
+          mode: isDraftAtCursor ? 'cursor' : 'selection',
+          instruction: instruction.trim(),
+          selectedText: trimmedSelection,
+          rewrittenMarkdown,
+          model: effectiveModel,
+          providerLabel: aiInfo.providerLabel,
+        });
+      } catch {
+        // Non-fatal: logging failure should never block returning the AI output
+      }
+
+      res.json({
+        rewrittenMarkdown,
+        matchedSources: retrieval.matchedSources,
+        historyEntry,
+      });
+    } catch (err) {
+      const formatted = formatAiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  };
+
+  app.post('/api/ai/chat', requireAppAuth, handleAiChat);
+  app.post('/api/ai/inline', requireAppAuth, handleAiInline);
+  app.post('/api/gemini/chat', requireAppAuth, handleAiChat);
+  app.post('/api/gemini/inline', requireAppAuth, handleAiInline);
+
+  // Persistent AI Co-Writer History endpoints (Sidebar chat threads & Inline Ask AI logs)
+  app.get('/api/ai/history', requireAppAuth, (req, res) => {
+    try {
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.json({ chatSessions: [], inlineEntries: [] });
+        return;
+      }
+      const rawPageId = typeof req.query.pageId === 'string' ? req.query.pageId.trim() : '';
+      const chatSessions = listAiChatSessions();
+      const inlineEntries = listAiInlineHistory(rawPageId || undefined);
+      res.json({ chatSessions, inlineEntries });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load AI history.',
+      });
+    }
+  });
+
+  app.post('/api/ai/history/chats', requireAppAuth, (req, res) => {
+    try {
+      const body = req.body as {
+        id?: string;
+        title?: string;
+        pageId?: string | null;
+        pageTitle?: string;
+        model?: string;
+        providerLabel?: string;
+        messages?: unknown[];
+      };
+      const session = saveAiChatSession({
+        id: body.id,
+        title: body.title,
+        pageId: body.pageId,
+        pageTitle: body.pageTitle,
+        model: body.model,
+        providerLabel: body.providerLabel,
+        messages: Array.isArray(body.messages) ? body.messages : [],
+      });
+      res.json({ session });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to save chat conversation.',
+      });
+    }
+  });
+
+  app.delete('/api/ai/history/chats/:sessionId', requireAppAuth, (req, res) => {
+    try {
+      deleteAiChatSession(String(req.params.sessionId || ''));
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete chat conversation.',
+      });
+    }
+  });
+
+  app.delete('/api/ai/history/inline/:entryId', requireAppAuth, (req, res) => {
+    try {
+      deleteAiInlineHistoryEntry(String(req.params.entryId || ''));
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete inline history entry.',
+      });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = options.distDir ? path.resolve(options.distDir) : path.resolve(__dirname, 'dist');
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Service-Worker-Allowed', '/');
+          } else if (filePath.endsWith('.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const preferredPort = typeof options.port === 'number' ? options.port : PORT;
+  let activeHttpServer: http.Server | null = null;
+  let activeBoundPort = preferredPort;
+
+  const getStatus = (): CodexiaServerStatus => {
+    const envStatus = reloadEnvFileIfChanged();
+    const loaded = loadWorkspace();
+    const allStyles = getAllStyleSets(loaded.hasActiveProject ? loaded.profile : null);
+    const configuredDefault = loaded.hasActiveProject
+      ? loaded.profile?.defaultStyleSetId
+      : undefined;
+    const defaultStyleSetId =
+      configuredDefault && allStyles.some((s) => s.id === configuredDefault)
+        ? configuredDefault
+        : DEFAULT_STYLE_SET_ID;
+    return {
+      hasActiveProject: loaded.hasActiveProject,
+      projectName: loaded.profile?.workspaceName || '',
+      dataDir: loaded.dataDir || '',
+      dataDirLocked: isDataDirLockedByEnv(),
+      pageCount: loaded.pages.length,
+      envFilePath: envStatus.envFilePath || getActiveEnvFilePath(),
+      envFileExists: envStatus.exists,
+      passwordProtected: isPasswordProtected(),
+      allowExternalAccess: currentAllowExternal,
+      bindHost: currentBindHost,
+      defaultTheme: getServerDefaultTheme(),
+      customThemes: getServerCustomThemes(),
+      defaultStyleSetId,
+      styleSets: allStyles.map((s) => ({
+        id: s.id,
+        name: s.name,
+        builtIn: Boolean(s.builtIn),
+      })),
+      ai: getActiveAiInfo(),
+    };
+  };
+
+  const reloadEnv = () => {
+    reloadEnvFileIfChanged(true);
+    return getStatus();
+  };
+
+  const changeFolder = (targetDir: string, copyExistingData = true) => {
+    setProjectFolder({ targetDir, copyExistingData });
+    collabServer.resetAllRooms();
+    return getStatus();
+  };
+
+  const createProjectHandle = (targetDir: string, workspaceName?: string) => {
+    createNewProject({ targetDir, workspaceName });
+    collabServer.resetAllRooms();
+    return getStatus();
+  };
+
+  const openProjectHandle = (targetDir: string) => {
+    openExistingProject(targetDir);
+    collabServer.resetAllRooms();
+    return getStatus();
+  };
+
+  const deployExampleHandle = (targetDir?: string) => {
+    deployExampleProject(targetDir);
+    collabServer.resetAllRooms();
+    return getStatus();
+  };
+
+  const updateDefaultThemeHandle = (theme: string) => {
+    setServerDefaultTheme(theme);
+    return getStatus();
+  };
+
+  const saveCustomThemeHandle = (themeInput: unknown) => {
+    const theme = saveServerCustomTheme(themeInput);
+    return { theme, status: getStatus() };
+  };
+
+  const deleteCustomThemeHandle = (themeId: string) => {
+    deleteServerCustomTheme(themeId);
+    return getStatus();
+  };
+
+  const updateDefaultPageStyleHandle = (styleSetId: string) => {
+    const loaded = loadWorkspace();
+    if (!loaded.hasActiveProject) {
+      throw new Error('Open or create a Conspectium project first before setting its default page style.');
+    }
+    const available = getAllStyleSets(loaded.profile);
+    const chosen = available.find((s) => s.id === String(styleSetId || '').trim());
+    if (!chosen) {
+      throw new Error('Selected page style was not found in the active project.');
+    }
+    const profile = updateWorkspaceStyles({ defaultStyleSetId: chosen.id });
+    collabServer.broadcastWorkspaceEvent({ type: 'styles:updated', profile });
+    return getStatus();
+  };
+
+  const updateDefaultAiModelHandle = (model: string) => {
+    setServerDefaultAiModel(model);
+    return getStatus();
+  };
+
+  const closeCurrentHttpServer = (): Promise<void> =>
+    new Promise((resolve) => {
+      collabServer.closeAllConnections();
+      if (!activeHttpServer) {
+        resolve();
+        return;
+      }
+      const srv = activeHttpServer;
+      activeHttpServer = null;
+      if (typeof srv.closeAllConnections === 'function') {
+        srv.closeAllConnections();
+      }
+      srv.close(() => resolve());
+    });
+
+  const bindHttpServer = (portToTry: number, hostToBind: string): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const httpServer = app.listen(portToTry, hostToBind, () => {
+        const addr = httpServer.address();
+        const boundPort = typeof addr === 'object' && addr ? addr.port : portToTry;
+        activeHttpServer = httpServer;
+        activeBoundPort = boundPort;
+        currentBindHost = hostToBind;
+        console.log(`Conspectium local server listening on http://${hostToBind}:${boundPort}`);
+        console.log(`Project folder: ${getActiveDataDir() || '(none selected yet)'}`);
+        resolve(boundPort);
+      });
+
+      httpServer.on('upgrade', (req, socket, head) => {
+        collabServer.handleUpgrade(req, socket, head);
+      });
+
+      httpServer.once('error', (err: NodeJS.ErrnoException) => {
+        if (err.code === 'EADDRINUSE' && options.allowPortFallback && portToTry !== 0) {
+          bindHttpServer(0, hostToBind).then(resolve, reject);
+          return;
+        }
+        reject(err);
+      });
+    });
+
+  const setAllowExternalAccessHandle = async (allow: boolean): Promise<CodexiaServerStatus> => {
+    const nextAllow = Boolean(allow);
+    const nextHost = nextAllow ? '0.0.0.0' : '127.0.0.1';
+    if (nextAllow === currentAllowExternal && nextHost === currentBindHost && activeHttpServer) {
+      return getStatus();
+    }
+    const prevAllow = currentAllowExternal;
+    const prevHost = currentBindHost;
+    currentAllowExternal = nextAllow;
+    await closeCurrentHttpServer();
+    try {
+      await bindHttpServer(activeBoundPort, nextHost);
+    } catch (err) {
+      // Roll back to previous binding if OS refuses the new interface
+      currentAllowExternal = prevAllow;
+      await bindHttpServer(activeBoundPort, prevHost).catch(() => undefined);
+      throw err;
+    }
+    return getStatus();
+  };
+
+  await bindHttpServer(preferredPort, currentBindHost);
+
+  return {
+    get port() {
+      return activeBoundPort;
+    },
+    close: () => {
+      collabServer.shutdown();
+      void closeCurrentHttpServer();
+    },
+    getStatus,
+    reloadEnv,
+    setProjectFolder: changeFolder,
+    createNewProject: createProjectHandle,
+    openExistingProject: openProjectHandle,
+    deployExampleProject: deployExampleHandle,
+    setDefaultTheme: updateDefaultThemeHandle,
+    saveCustomTheme: saveCustomThemeHandle,
+    deleteCustomTheme: deleteCustomThemeHandle,
+    setDefaultPageStyle: updateDefaultPageStyleHandle,
+    setDefaultAiModel: updateDefaultAiModelHandle,
+    setAllowExternalAccess: setAllowExternalAccessHandle,
+  };
+}
+
+if (process.env.CODEXIA_EMBEDDED !== 'true') {
+  startCodexiaServer().catch((err) => {
+    console.error('Failed to start Conspectium server:', err);
+    process.exit(1);
+  });
+}

@@ -1,0 +1,1886 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronRight,
+  Eye,
+  History,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  Sparkles,
+} from 'lucide-react';
+import {
+  clearSessionToken,
+  createLocalPage,
+  deleteLocalPageTree,
+  deleteLocalSnippet,
+  fetchLocalRevisions,
+  fetchServerConfig,
+  getSessionToken,
+  loadLocalWorkspace,
+  loginWithPassword,
+  reorderLocalPages,
+  saveLocalRevision,
+  saveLocalSnippet,
+  updateLocalPageContent,
+  updateLocalWorkspaceStyles,
+  type LoadedWorkspacePayload,
+} from './lib/storageService';
+import {
+  CodexiaWorkspaceSocket,
+  getCollaboratorIdentity,
+  saveCollaboratorIdentity,
+  type CollaboratorIdentity,
+  type CollaboratorPresence,
+  type WorkspaceSocketEvent,
+} from './lib/collabClient';
+import {
+  extractLinkedPageIds,
+  extractPlainText,
+  formatRelativeTime,
+  getPageBreadcrumbs,
+  isDescendant,
+  sanitizeWikiHtml,
+} from './lib/wikiUtils';
+import { LoginScreen } from './components/LoginScreen';
+import { ProjectLauncher } from './components/ProjectLauncher';
+import { Sidebar } from './components/Sidebar';
+import { WikiEditor, type WikiEditorHandle } from './components/editor/WikiEditor';
+import { GeminiPanel } from './components/GeminiPanel';
+import {
+  EmojiPickerPopover,
+  RevisionHistoryModal,
+  SettingsModal,
+} from './components/HistoryAndSettingsModals';
+import { StyleSetModal } from './components/StyleSetModal';
+import { CollaboratorPresenceBar } from './components/CollaboratorPresenceBar';
+import { ImportPagesModal } from './components/ImportPagesModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import {
+  applyThemeToDocument,
+  sanitizeCustomTheme,
+} from './lib/themeUtils';
+import {
+  BUILT_IN_STYLE_SETS,
+  DEFAULT_STYLE_SET_ID,
+  buildPageStyleCssVars,
+  getAllStyleSets,
+  resolvePageStyleSet,
+} from './lib/pageStyleUtils';
+import {
+  isBuiltInThemeId,
+  type ActiveAiConfigInfo,
+  type AiLookupMode,
+  type CustomThemeColors,
+  type CustomThemeDefinition,
+  type PageKind,
+  type PageRevision,
+  type PageStyleSet,
+  type ThemeId,
+  type UiDensity,
+  type WikiPage,
+  type WikiSnippet,
+  type WorkspaceProfile,
+} from './types/wiki';
+
+const THEME_STORAGE_KEY = 'codexia_theme_v2';
+const UI_DENSITY_STORAGE_KEY = 'codexia_ui_density_v1';
+const LOCAL_CUSTOM_THEMES_KEY = 'codexia_custom_themes_v1';
+const LOOKUP_MODE_STORAGE_KEY = 'codexia_lookup_mode_v1';
+const AI_MODEL_STORAGE_KEY = 'codexia_ai_model_v1';
+const PINNED_CONTEXT_PAGES_PREFIX = 'codexia_pinned_context_pages_v1:';
+const LEFT_SIDEBAR_WIDTH_KEY = 'codexia_left_sidebar_width_v1';
+const RIGHT_PANEL_WIDTH_KEY = 'codexia_right_panel_width_v1';
+
+const DEFAULT_LEFT_SIDEBAR_WIDTH = 272;
+const MIN_LEFT_SIDEBAR_WIDTH = 210;
+const MAX_LEFT_SIDEBAR_WIDTH = 520;
+
+const DEFAULT_RIGHT_PANEL_WIDTH = 390;
+const MIN_RIGHT_PANEL_WIDTH = 300;
+const MAX_RIGHT_PANEL_WIDTH = 680;
+
+const MIN_CENTER_EDITOR_WIDTH = 360;
+
+function readSavedPanelWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) {
+      return Math.round(Math.max(min, Math.min(max, parsed)));
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  return fallback;
+}
+
+function getCachedUserTheme(): ThemeId | null {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY)?.trim();
+    if (saved) return saved;
+  } catch {
+    // ignore storage restrictions
+  }
+  return null;
+}
+
+function getCachedUiDensity(): UiDensity {
+  try {
+    const saved = localStorage.getItem(UI_DENSITY_STORAGE_KEY)?.trim();
+    if (saved === 'comfortable' || saved === 'cozy' || saved === 'compact') {
+      return saved;
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  return 'comfortable';
+}
+
+function getCachedLocalCustomThemes(): CustomThemeDefinition[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CUSTOM_THEMES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const valid: CustomThemeDefinition[] = [];
+    for (const item of parsed.slice(0, 24)) {
+      const clean = sanitizeCustomTheme(item, 'local');
+      if (clean && !valid.some((t) => t.id === clean.id)) {
+        valid.push(clean);
+      }
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+function getCachedAiModel(): string | null {
+  try {
+    const saved = localStorage.getItem(AI_MODEL_STORAGE_KEY)?.trim();
+    if (saved) return saved;
+  } catch {
+    // ignore storage restrictions
+  }
+  return null;
+}
+
+function getInitialLookupMode(): AiLookupMode {
+  try {
+    const saved = localStorage.getItem(LOOKUP_MODE_STORAGE_KEY);
+    if (saved === 'auto' || saved === 'ask-first') return saved;
+  } catch {
+    // default ask-first
+  }
+  return 'ask-first';
+}
+
+function readPinnedContextPages(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(`${PINNED_CONTEXT_PAGES_PREFIX}${key || 'default'}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      .slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
+export default function App() {
+  const [serverDefaultTheme, setServerDefaultTheme] = useState<ThemeId>('dark');
+  const [serverCustomThemes, setServerCustomThemes] = useState<CustomThemeDefinition[]>([]);
+  const [localCustomThemes, setLocalCustomThemes] = useState<CustomThemeDefinition[]>(
+    getCachedLocalCustomThemes
+  );
+  const [userTheme, setUserTheme] = useState<ThemeId | null>(getCachedUserTheme);
+  const [density, setDensity] = useState<UiDensity>(getCachedUiDensity);
+
+  const allCustomThemes = useMemo(
+    () => [...serverCustomThemes, ...localCustomThemes],
+    [serverCustomThemes, localCustomThemes]
+  );
+
+  const isKnownTheme = useCallback(
+    (id: ThemeId | null): id is ThemeId =>
+      Boolean(id && (isBuiltInThemeId(id) || allCustomThemes.some((t) => t.id === id))),
+    [allCustomThemes]
+  );
+
+  const effectiveUserTheme = isKnownTheme(userTheme) ? userTheme : null;
+  const theme: ThemeId =
+    effectiveUserTheme || (isKnownTheme(serverDefaultTheme) ? serverDefaultTheme : 'dark');
+
+  const [bootState, setBootState] = useState<'loading' | 'locked' | 'ready'>('loading');
+  const [passwordProtected, setPasswordProtected] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const [hasActiveProject, setHasActiveProject] = useState(false);
+  const [projectKey, setProjectKey] = useState('');
+  const [aiInfo, setAiInfo] = useState<ActiveAiConfigInfo | null>(null);
+  const [profile, setProfile] = useState<WorkspaceProfile | null>(null);
+  const [pages, setPages] = useState<WikiPage[]>([]);
+  const [snippets, setSnippets] = useState<WikiSnippet[]>([]);
+  const [activePageId, setActivePageId] = useState<string | null>(null);
+  const [navState, setNavState] = useState<{ stack: string[]; index: number }>({
+    stack: [],
+    index: -1,
+  });
+  const [revisions, setRevisions] = useState<PageRevision[]>([]);
+
+  // Panels & modals
+  const [sidebarDesktopOpen, setSidebarDesktopOpen] = useState(true);
+  const [sidebarMobileOpen, setSidebarMobileOpen] = useState(false);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [leftSidebarWidth, setLeftSidebarWidth] = useState<number>(() =>
+    readSavedPanelWidth(
+      LEFT_SIDEBAR_WIDTH_KEY,
+      DEFAULT_LEFT_SIDEBAR_WIDTH,
+      MIN_LEFT_SIDEBAR_WIDTH,
+      MAX_LEFT_SIDEBAR_WIDTH
+    )
+  );
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(() =>
+    readSavedPanelWidth(
+      RIGHT_PANEL_WIDTH_KEY,
+      DEFAULT_RIGHT_PANEL_WIDTH,
+      MIN_RIGHT_PANEL_WIDTH,
+      MAX_RIGHT_PANEL_WIDTH
+    )
+  );
+  const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440
+  );
+  const [useFullWikiContext, setUseFullWikiContext] = useState(true);
+  const [lookupMode, setLookupMode] = useState<AiLookupMode>(getInitialLookupMode);
+  const [selectedAiModel, setSelectedAiModel] = useState<string | null>(getCachedAiModel);
+  const [pinnedContextPageIds, setPinnedContextPageIds] = useState<string[]>([]);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [styleModalOpen, setStyleModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [previewStyleSet, setPreviewStyleSet] = useState<PageStyleSet | null>(null);
+
+  const [titleDraft, setTitleDraft] = useState('');
+  const [collaborator, setCollaborator] = useState<CollaboratorIdentity>(getCollaboratorIdentity);
+  const [onlineUsers, setOnlineUsers] = useState<CollaboratorPresence[]>([]);
+  const editorRef = useRef<WikiEditorHandle>(null);
+  const titleInputFocusedRef = useRef(false);
+  const activePageIdRef = useRef<string | null>(null);
+  activePageIdRef.current = activePageId;
+  const workspaceSocketRef = useRef<CodexiaWorkspaceSocket | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const titleTimerRef = useRef<number | null>(null);
+  const dragStateRef = useRef<{
+    side: 'left' | 'right';
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+
+  const clampLeftWidth = useCallback(
+    (candidate: number, winWidth: number, rightOpen: boolean, currRight: number) => {
+      const rightDocked = rightOpen && winWidth >= 1280 ? currRight : 0;
+      const dynamicMax = Math.max(
+        MIN_LEFT_SIDEBAR_WIDTH,
+        Math.min(MAX_LEFT_SIDEBAR_WIDTH, winWidth - rightDocked - MIN_CENTER_EDITOR_WIDTH)
+      );
+      return Math.round(Math.max(MIN_LEFT_SIDEBAR_WIDTH, Math.min(dynamicMax, candidate)));
+    },
+    []
+  );
+
+  const clampRightWidth = useCallback(
+    (candidate: number, winWidth: number, leftOpen: boolean, currLeft: number) => {
+      const leftDocked = leftOpen && winWidth >= 1024 ? currLeft : 0;
+      const dynamicMax = Math.max(
+        MIN_RIGHT_PANEL_WIDTH,
+        Math.min(MAX_RIGHT_PANEL_WIDTH, winWidth - leftDocked - MIN_CENTER_EDITOR_WIDTH)
+      );
+      return Math.round(Math.max(MIN_RIGHT_PANEL_WIDTH, Math.min(dynamicMax, candidate)));
+    },
+    []
+  );
+
+  const effectiveLeftSidebarWidth = useMemo(
+    () => clampLeftWidth(leftSidebarWidth, viewportWidth, aiPanelOpen, rightPanelWidth),
+    [clampLeftWidth, leftSidebarWidth, viewportWidth, aiPanelOpen, rightPanelWidth]
+  );
+
+  const effectiveRightPanelWidth = useMemo(
+    () =>
+      clampRightWidth(
+        rightPanelWidth,
+        viewportWidth,
+        sidebarDesktopOpen,
+        effectiveLeftSidebarWidth
+      ),
+    [clampRightWidth, rightPanelWidth, viewportWidth, sidebarDesktopOpen, effectiveLeftSidebarWidth]
+  );
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LEFT_SIDEBAR_WIDTH_KEY, String(leftSidebarWidth));
+    } catch {
+      // ignore
+    }
+  }, [leftSidebarWidth]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RIGHT_PANEL_WIDTH_KEY, String(rightPanelWidth));
+    } catch {
+      // ignore
+    }
+  }, [rightPanelWidth]);
+
+  useEffect(() => {
+    if (!resizingSide) return;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      const winW = window.innerWidth;
+      if (drag.side === 'left') {
+        const next = clampLeftWidth(
+          drag.startWidth + (e.clientX - drag.startX),
+          winW,
+          aiPanelOpen,
+          rightPanelWidth
+        );
+        setLeftSidebarWidth(next);
+      } else {
+        const next = clampRightWidth(
+          drag.startWidth - (e.clientX - drag.startX),
+          winW,
+          sidebarDesktopOpen,
+          leftSidebarWidth
+        );
+        setRightPanelWidth(next);
+      }
+    };
+
+    const stopResize = () => {
+      dragStateRef.current = null;
+      setResizingSide(null);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', stopResize);
+    window.addEventListener('pointercancel', stopResize);
+    window.addEventListener('blur', stopResize);
+
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', stopResize);
+      window.removeEventListener('pointercancel', stopResize);
+      window.removeEventListener('blur', stopResize);
+    };
+  }, [
+    resizingSide,
+    aiPanelOpen,
+    sidebarDesktopOpen,
+    leftSidebarWidth,
+    rightPanelWidth,
+    clampLeftWidth,
+    clampRightWidth,
+  ]);
+
+  const handleStartResizeLeft = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      dragStateRef.current = {
+        side: 'left',
+        startX: e.clientX,
+        startWidth: effectiveLeftSidebarWidth,
+      };
+      setResizingSide('left');
+    },
+    [effectiveLeftSidebarWidth]
+  );
+
+  const handleStartResizeRight = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      dragStateRef.current = {
+        side: 'right',
+        startX: e.clientX,
+        startWidth: effectiveRightPanelWidth,
+      };
+      setResizingSide('right');
+    },
+    [effectiveRightPanelWidth]
+  );
+
+  const handleAdjustLeftWidth = useCallback(
+    (delta: number) => {
+      setLeftSidebarWidth((prev) =>
+        clampLeftWidth(prev + delta, window.innerWidth, aiPanelOpen, rightPanelWidth)
+      );
+    },
+    [clampLeftWidth, aiPanelOpen, rightPanelWidth]
+  );
+
+  const handleAdjustRightWidth = useCallback(
+    (delta: number) => {
+      setRightPanelWidth((prev) =>
+        clampRightWidth(prev + delta, window.innerWidth, sidebarDesktopOpen, leftSidebarWidth)
+      );
+    },
+    [clampRightWidth, sidebarDesktopOpen, leftSidebarWidth]
+  );
+
+  // Sync built-in or custom theme CSS vars and Tailwind v4 `.dark` class on <html>
+  useEffect(() => {
+    applyThemeToDocument(theme, allCustomThemes);
+  }, [theme, allCustomThemes]);
+
+  // Sync UI density attribute on <html>
+  useEffect(() => {
+    document.documentElement.setAttribute('data-density', density);
+  }, [density]);
+
+  const handleSelectDensity = useCallback((nextDensity: UiDensity) => {
+    setDensity(nextDensity);
+    try {
+      localStorage.setItem(UI_DENSITY_STORAGE_KEY, nextDensity);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleSelectTheme = useCallback((nextTheme: ThemeId) => {
+    setUserTheme(nextTheme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleResetThemeToDefault = useCallback(() => {
+    setUserTheme(null);
+    try {
+      localStorage.removeItem(THEME_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleSaveLocalCustomTheme = useCallback(
+    (draft: { id?: string; label: string; colors: CustomThemeColors }) => {
+      const clean = sanitizeCustomTheme(draft, 'local');
+      if (!clean) return;
+      setLocalCustomThemes((prev) => {
+        const idx = prev.findIndex((t) => t.id === clean.id);
+        const next =
+          idx >= 0 ? prev.map((t) => (t.id === clean.id ? clean : t)) : [...prev, clean].slice(0, 24);
+        try {
+          localStorage.setItem(LOCAL_CUSTOM_THEMES_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      handleSelectTheme(clean.id);
+    },
+    [handleSelectTheme]
+  );
+
+  const handleDeleteLocalCustomTheme = useCallback(
+    (themeId: string) => {
+      setLocalCustomThemes((prev) => {
+        const next = prev.filter((t) => t.id !== themeId);
+        try {
+          localStorage.setItem(LOCAL_CUSTOM_THEMES_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      if (userTheme === themeId) {
+        handleResetThemeToDefault();
+      }
+    },
+    [userTheme, handleResetThemeToDefault]
+  );
+
+  const handleChangeLookupMode = useCallback((mode: AiLookupMode) => {
+    setLookupMode(mode);
+    try {
+      localStorage.setItem(LOOKUP_MODE_STORAGE_KEY, mode);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleChangeAiModel = useCallback((model: string | null) => {
+    const cleaned = model?.trim() || null;
+    setSelectedAiModel(cleaned);
+    try {
+      if (cleaned) {
+        localStorage.setItem(AI_MODEL_STORAGE_KEY, cleaned);
+      } else {
+        localStorage.removeItem(AI_MODEL_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    setPinnedContextPageIds(readPinnedContextPages(projectKey));
+  }, [projectKey]);
+
+  const handleChangePinnedContextPageIds = useCallback(
+    (nextIds: string[]) => {
+      const cleaned = Array.from(
+        new Set(nextIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+      ).slice(0, 5);
+      setPinnedContextPageIds(cleaned);
+      try {
+        localStorage.setItem(
+          `${PINNED_CONTEXT_PAGES_PREFIX}${projectKey || 'default'}`,
+          JSON.stringify(cleaned)
+        );
+      } catch {
+        // ignore
+      }
+    },
+    [projectKey]
+  );
+
+  const navigateToPage = useCallback((pageId: string) => {
+    if (!pageId) return;
+    setActivePageId(pageId);
+    setNavState((prev) => {
+      if (prev.index >= 0 && prev.stack[prev.index] === pageId) {
+        return prev;
+      }
+      const nextStack = [...prev.stack.slice(0, prev.index + 1), pageId].slice(-100);
+      return { stack: nextStack, index: nextStack.length - 1 };
+    });
+  }, []);
+
+  const resetNavHistory = useCallback((initialPageId: string | null) => {
+    setActivePageId(initialPageId);
+    setNavState(initialPageId ? { stack: [initialPageId], index: 0 } : { stack: [], index: -1 });
+  }, []);
+
+  const validPageIdSet = useMemo(() => new Set(pages.map((p) => p.id)), [pages]);
+
+  const prevHistoryPage = useMemo(() => {
+    for (let i = navState.index - 1; i >= 0; i--) {
+      const id = navState.stack[i];
+      if (validPageIdSet.has(id)) {
+        return { index: i, page: pages.find((p) => p.id === id) || null };
+      }
+    }
+    return null;
+  }, [navState, pages, validPageIdSet]);
+
+  const nextHistoryPage = useMemo(() => {
+    for (let i = navState.index + 1; i < navState.stack.length; i++) {
+      const id = navState.stack[i];
+      if (validPageIdSet.has(id)) {
+        return { index: i, page: pages.find((p) => p.id === id) || null };
+      }
+    }
+    return null;
+  }, [navState, pages, validPageIdSet]);
+
+  const handleGoBack = useCallback(() => {
+    if (!prevHistoryPage?.page) return;
+    setNavState((prev) => ({ ...prev, index: prevHistoryPage.index }));
+    setActivePageId(prevHistoryPage.page.id);
+  }, [prevHistoryPage]);
+
+  const handleGoForward = useCallback(() => {
+    if (!nextHistoryPage?.page) return;
+    setNavState((prev) => ({ ...prev, index: nextHistoryPage.index }));
+    setActivePageId(nextHistoryPage.page.id);
+  }, [nextHistoryPage]);
+
+  // Keyboard (Alt+Left/Right or Cmd+[/]) and mouse side-button Back/Forward shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
+      if (isMac && e.metaKey && !e.shiftKey && !e.altKey) {
+        if (e.key === '[') {
+          e.preventDefault();
+          handleGoBack();
+          return;
+        }
+        if (e.key === ']') {
+          e.preventDefault();
+          handleGoForward();
+          return;
+        }
+      }
+      if (!isMac && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          handleGoBack();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          handleGoForward();
+        }
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        handleGoBack();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        handleGoForward();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [handleGoBack, handleGoForward]);
+
+  const applyLoadedWorkspace = useCallback(
+    (ws: LoadedWorkspacePayload) => {
+      setHasActiveProject(ws.hasActiveProject);
+      setProjectKey(ws.projectKey || '');
+      if (Array.isArray(ws.customThemes)) setServerCustomThemes(ws.customThemes);
+      if (typeof ws.defaultTheme === 'string' && ws.defaultTheme.trim()) {
+        setServerDefaultTheme(ws.defaultTheme.trim());
+      }
+      setProfile(ws.profile);
+      setPages(ws.pages);
+      setSnippets(Array.isArray(ws.snippets) ? ws.snippets : []);
+      setAiInfo(ws.ai);
+      if (ws.hasActiveProject) {
+        const preferred = ws.pages.find((p) => p.id === 'page-major-factions');
+        const initialId = preferred?.id || ws.pages[0]?.id || null;
+        resetNavHistory(initialId);
+      } else {
+        resetNavHistory(null);
+      }
+      setBootState('ready');
+    },
+    [resetNavHistory]
+  );
+
+  const hydrateWorkspace = useCallback(async () => {
+    const ws = await loadLocalWorkspace();
+    applyLoadedWorkspace(ws);
+  }, [applyLoadedWorkspace]);
+
+  // Boot: check server config & load local project folder immediately unless APP_PASSWORD is enabled
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const cfg = await fetchServerConfig();
+        if (cancelled) return;
+        setPasswordProtected(cfg.passwordProtected);
+        if (Array.isArray(cfg.customThemes)) setServerCustomThemes(cfg.customThemes);
+        if (typeof cfg.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
+          setServerDefaultTheme(cfg.defaultTheme.trim());
+        }
+        setAiInfo(cfg.ai);
+        if (cfg.passwordProtected && !cfg.authenticated) {
+          setBootState('locked');
+          return;
+        }
+        await hydrateWorkspace();
+      } catch (err) {
+        if (!cancelled) {
+          setSaveError(err instanceof Error ? err.message : 'Failed to connect to local server.');
+          setBootState('ready');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrateWorkspace]);
+
+  // Auto-sync if user switches project or updates themes/page styles/models from the Desktop Control Panel
+  useEffect(() => {
+    if (bootState !== 'ready') return;
+    const onFocus = () => {
+      void fetchServerConfig()
+        .then((cfg) => {
+          setAiInfo(cfg.ai);
+          setPasswordProtected(cfg.passwordProtected);
+          if (Array.isArray(cfg.customThemes)) setServerCustomThemes(cfg.customThemes);
+          if (typeof cfg.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
+            setServerDefaultTheme(cfg.defaultTheme.trim());
+          }
+          if (typeof cfg.defaultStyleSetId === 'string' && cfg.defaultStyleSetId.trim()) {
+            const nextDefaultStyleId = cfg.defaultStyleSetId.trim();
+            setProfile((prev) =>
+              prev && prev.defaultStyleSetId !== nextDefaultStyleId
+                ? { ...prev, defaultStyleSetId: nextDefaultStyleId }
+                : prev
+            );
+          }
+          if (
+            cfg.hasActiveProject !== hasActiveProject ||
+            (cfg.projectKey !== undefined && cfg.projectKey !== projectKey)
+          ) {
+            void hydrateWorkspace();
+          }
+        })
+        .catch(() => {
+          // ignore transient disconnects
+        });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [bootState, hasActiveProject, projectKey, hydrateWorkspace]);
+
+  // Real-time workspace & collaborator presence WebSocket sync
+  useEffect(() => {
+    if (bootState !== 'ready' || !hasActiveProject) {
+      setOnlineUsers([]);
+      return;
+    }
+
+    const handleWorkspaceEvent = (event: WorkspaceSocketEvent) => {
+      if (event.type === 'presence') {
+        setOnlineUsers(Array.isArray(event.users) ? event.users : []);
+        return;
+      }
+
+      if (event.type === 'page:created' && event.page) {
+        setPages((prev) =>
+          prev.some((p) => p.id === event.page.id) ? prev : [...prev, event.page]
+        );
+        return;
+      }
+
+      if (event.type === 'page:meta-updated' && event.page) {
+        const meta = event.page;
+        setPages((prev) =>
+          prev.map((p) =>
+            p.id === meta.id
+              ? {
+                  ...p,
+                  title: meta.title !== undefined ? meta.title : p.title,
+                  icon: meta.icon !== undefined ? meta.icon : p.icon,
+                  styleSetId: meta.styleSetId,
+                  plainText: meta.plainText !== undefined ? meta.plainText : p.plainText,
+                  linkedPageIds:
+                    meta.linkedPageIds !== undefined ? meta.linkedPageIds : p.linkedPageIds,
+                  updatedAt: meta.updatedAt || p.updatedAt,
+                }
+              : p
+          )
+        );
+        if (
+          meta.id === activePageIdRef.current &&
+          meta.title !== undefined &&
+          !titleInputFocusedRef.current
+        ) {
+          setTitleDraft(meta.title);
+        }
+        return;
+      }
+
+      if (event.type === 'pages:reordered' && Array.isArray(event.moves)) {
+        const moveMap = new Map(event.moves.map((m) => [m.pageId, m]));
+        setPages((prev) =>
+          prev.map((p) => {
+            const mv = moveMap.get(p.id);
+            return mv ? { ...p, parentId: mv.parentId, order: mv.order } : p;
+          })
+        );
+        return;
+      }
+
+      if (event.type === 'pages:deleted' && Array.isArray(event.ids)) {
+        const deletedSet = new Set(event.ids);
+        setPages((prev) => {
+          const remaining = prev.filter((p) => !deletedSet.has(p.id));
+          if (activePageIdRef.current && deletedSet.has(activePageIdRef.current)) {
+            const fallbackId = remaining[0]?.id || null;
+            if (fallbackId) {
+              navigateToPage(fallbackId);
+            } else {
+              resetNavHistory(null);
+            }
+          }
+          return remaining;
+        });
+        return;
+      }
+
+      if (
+        (event.type === 'styles:updated' || event.type === 'workspace:meta-updated') &&
+        event.profile
+      ) {
+        setProfile(event.profile);
+        return;
+      }
+
+      if (event.type === 'snippets:updated' && Array.isArray(event.snippets)) {
+        setSnippets(event.snippets);
+        return;
+      }
+
+      if (event.type === 'project:switched') {
+        void hydrateWorkspace();
+      }
+    };
+
+    const socket = new CodexiaWorkspaceSocket({
+      getToken: getSessionToken,
+      initialUser: collaborator,
+      initialPageId: activePageIdRef.current,
+      onEvent: handleWorkspaceEvent,
+    });
+    workspaceSocketRef.current = socket;
+
+    return () => {
+      if (workspaceSocketRef.current === socket) {
+        workspaceSocketRef.current = null;
+      }
+      socket.destroy();
+    };
+    // Intentionally reconnect only when workspace session/project changes; presence updates stream via updatePresence()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bootState, hasActiveProject, projectKey, hydrateWorkspace, navigateToPage, resetNavHistory]);
+
+  // Stream live activePageId & collaborator identity updates over the workspace socket
+  useEffect(() => {
+    workspaceSocketRef.current?.updatePresence({
+      user: collaborator,
+      activePageId,
+    });
+  }, [collaborator, activePageId]);
+
+  const handleUpdateCollaboratorIdentity = useCallback(
+    (next: { name: string; color: string }) => {
+      const saved = saveCollaboratorIdentity({
+        id: collaborator.id,
+        name: next.name,
+        color: next.color,
+      });
+      setCollaborator(saved);
+    },
+    [collaborator.id]
+  );
+
+  // Fetch revision history from disk whenever active page changes
+  useEffect(() => {
+    if (bootState !== 'ready' || !activePageId) {
+      setRevisions([]);
+      return;
+    }
+    let cancelled = false;
+    void fetchLocalRevisions(activePageId)
+      .then((revs) => {
+        if (!cancelled) setRevisions(revs);
+      })
+      .catch(() => {
+        if (!cancelled) setRevisions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bootState, activePageId]);
+
+  const activePage = useMemo(
+    () => pages.find((p) => p.id === activePageId) || null,
+    [pages, activePageId]
+  );
+
+  const allStyleSets = useMemo(() => getAllStyleSets(profile), [profile]);
+  const overriddenBuiltInIds = useMemo(() => {
+    const builtInIds = new Set(BUILT_IN_STYLE_SETS.map((b) => b.id));
+    return new Set(
+      (profile?.styleSets || []).filter((s) => builtInIds.has(s.id)).map((s) => s.id)
+    );
+  }, [profile]);
+  const activeStyleSet = useMemo(
+    () => resolvePageStyleSet(activePage, profile),
+    [activePage, profile]
+  );
+  const effectivePageStyleSet = previewStyleSet || activeStyleSet;
+  const pageStyleVars = useMemo(
+    () => buildPageStyleCssVars(effectivePageStyleSet),
+    [effectivePageStyleSet]
+  );
+
+  useEffect(() => {
+    if (!titleInputFocusedRef.current) {
+      setTitleDraft(activePage?.title || '');
+    }
+    setEmojiPickerOpen(false);
+  }, [activePage?.id, activePage?.title]);
+
+  const breadcrumbs = useMemo(
+    () => (activePage ? getPageBreadcrumbs(activePage.id, pages) : []),
+    [activePage, pages]
+  );
+
+  const handleUnlock = async (password: string) => {
+    setUnlocking(true);
+    setAuthError(null);
+    try {
+      await loginWithPassword(password);
+      await hydrateWorkspace();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Incorrect password.');
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
+  const handleLockWorkspace = () => {
+    clearSessionToken();
+    setPages([]);
+    setSnippets([]);
+    setProfile(null);
+    resetNavHistory(null);
+    setBootState('locked');
+  };
+
+  const handleSaveSnippet = useCallback(
+    async (input: { id?: string; name: string; description?: string; contentHtml: string }) => {
+      const res = await saveLocalSnippet(input);
+      setSnippets(res.snippets);
+    },
+    []
+  );
+
+  const handleDeleteSnippet = useCallback(async (snippetId: string) => {
+    const next = await deleteLocalSnippet(snippetId);
+    setSnippets(next);
+  }, []);
+
+  const handleCreatePage = useCallback(
+    async (
+      parentId: string,
+      kind: PageKind,
+      custom?: { title?: string; icon?: string; contentHtml?: string }
+    ): Promise<WikiPage | null> => {
+      const siblings = pages.filter((p) => p.parentId === parentId);
+      const nextOrder = siblings.length > 0 ? Math.max(...siblings.map((s) => s.order)) + 1 : 0;
+      const title =
+        custom?.title?.trim() || (kind === 'collection' ? 'New Collection' : 'Untitled Lore Page');
+      const icon = custom?.icon || (kind === 'collection' ? '📁' : '📄');
+      const contentHtml = custom?.contentHtml ?? '<p></p>';
+
+      try {
+        const created = await createLocalPage({
+          title,
+          icon,
+          kind,
+          parentId,
+          order: nextOrder,
+          contentHtml,
+        });
+        setPages((prev) => (prev.some((p) => p.id === created.id) ? prev : [...prev, created]));
+        navigateToPage(created.id);
+        if (!custom?.contentHtml) {
+          setIsEditing(true);
+        }
+        return created;
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : 'Failed to create page on disk.');
+        return null;
+      }
+    },
+    [navigateToPage, pages]
+  );
+
+  const handleImportPages = useCallback(
+    async (params: {
+      parentId: string;
+      items: Array<{ title: string; icon: string; contentHtml: string }>;
+    }) => {
+      const siblings = pages.filter((p) => p.parentId === params.parentId);
+      let nextOrder = siblings.length > 0 ? Math.max(...siblings.map((s) => s.order)) + 1 : 0;
+      const createdPages: WikiPage[] = [];
+
+      for (const item of params.items) {
+        try {
+          const created = await createLocalPage({
+            title: item.title.trim() || 'Imported Page',
+            icon: item.icon.trim() || '📄',
+            kind: 'page',
+            parentId: params.parentId,
+            order: nextOrder,
+            contentHtml: item.contentHtml || '<p></p>',
+          });
+          nextOrder += 1;
+          createdPages.push(created);
+        } catch (err) {
+          setSaveError(
+            err instanceof Error ? err.message : `Failed to import "${item.title}".`
+          );
+        }
+      }
+
+      if (createdPages.length > 0) {
+        setPages((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const uniqueNew = createdPages.filter((p) => !existingIds.has(p.id));
+          return [...prev, ...uniqueNew];
+        });
+        navigateToPage(createdPages[0].id);
+      }
+    },
+    [navigateToPage, pages]
+  );
+
+  const handleContentChange = useCallback(
+    (html: string) => {
+      if (!activePageId) return;
+      const cleanHtml = sanitizeWikiHtml(html);
+      const plain = extractPlainText(cleanHtml);
+      const links = extractLinkedPageIds(cleanHtml);
+
+      setPages((prev) =>
+        prev.map((p) =>
+          p.id === activePageId
+            ? {
+                ...p,
+                contentHtml: cleanHtml,
+                plainText: plain,
+                linkedPageIds: links,
+                updatedAt: Date.now(),
+              }
+            : p
+        )
+      );
+
+      const targetId = activePageId;
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        void updateLocalPageContent(targetId, { contentHtml: cleanHtml }).catch((err) =>
+          setSaveError(err instanceof Error ? err.message : 'Failed to save page to disk.')
+        );
+      }, 450);
+    },
+    [activePageId]
+  );
+
+  const handleTitleChange = (nextTitle: string) => {
+    setTitleDraft(nextTitle);
+    if (!activePageId) return;
+    const safeTitle = nextTitle.trim() || 'Untitled Page';
+
+    setPages((prev) =>
+      prev.map((p) =>
+        p.id === activePageId ? { ...p, title: safeTitle, updatedAt: Date.now() } : p
+      )
+    );
+
+    const targetId = activePageId;
+    if (titleTimerRef.current) window.clearTimeout(titleTimerRef.current);
+    titleTimerRef.current = window.setTimeout(() => {
+      void updateLocalPageContent(targetId, { title: safeTitle }).catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to save title to disk.')
+      );
+    }, 350);
+  };
+
+  const handleIconChange = (emoji: string) => {
+    if (!activePageId) return;
+    setPages((prev) =>
+      prev.map((p) =>
+        p.id === activePageId ? { ...p, icon: emoji, updatedAt: Date.now() } : p
+      )
+    );
+    void updateLocalPageContent(activePageId, { icon: emoji }).catch((err) =>
+      setSaveError(err instanceof Error ? err.message : 'Failed to save icon to disk.')
+    );
+  };
+
+  const handleMovePage = useCallback(
+    (draggedId: string, targetId: string, position: 'before' | 'inside' | 'after') => {
+      if (draggedId === targetId) return;
+      if (targetId && isDescendant(targetId, draggedId, pages)) return;
+
+      const dragged = pages.find((p) => p.id === draggedId);
+      if (!dragged) return;
+
+      let newParentId = '';
+      if (position === 'inside') {
+        newParentId = targetId;
+      } else {
+        const target = pages.find((p) => p.id === targetId);
+        newParentId = target ? target.parentId : '';
+      }
+
+      const targetSiblings = pages
+        .filter((p) => p.parentId === newParentId && p.id !== draggedId)
+        .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+
+      let insertIdx = targetSiblings.length;
+      if (position !== 'inside') {
+        const targetIdx = targetSiblings.findIndex((p) => p.id === targetId);
+        if (targetIdx >= 0) {
+          insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+        }
+      }
+
+      const reordered = [...targetSiblings];
+      reordered.splice(insertIdx, 0, { ...dragged, parentId: newParentId });
+
+      const moves = reordered.map((p, idx) => ({
+        pageId: p.id,
+        parentId: newParentId,
+        order: idx,
+      }));
+      const moveMap = new Map(moves.map((m) => [m.pageId, m]));
+
+      setPages((prev) =>
+        prev.map((p) => {
+          const mv = moveMap.get(p.id);
+          return mv ? { ...p, parentId: mv.parentId, order: mv.order, updatedAt: Date.now() } : p;
+        })
+      );
+
+      void reorderLocalPages(moves).catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to save page order.')
+      );
+    },
+    [pages]
+  );
+
+  const handleDeletePage = useCallback(
+    (pageId: string) => {
+      const toDelete = new Set<string>([pageId]);
+      let added = true;
+      while (added) {
+        added = false;
+        for (const p of pages) {
+          if (p.parentId && toDelete.has(p.parentId) && !toDelete.has(p.id)) {
+            toDelete.add(p.id);
+            added = true;
+          }
+        }
+      }
+
+      const idsArr = Array.from(toDelete);
+      const remaining = pages.filter((p) => !toDelete.has(p.id));
+      setPages(remaining);
+      if (activePageId && toDelete.has(activePageId)) {
+        const fallbackId = remaining[0]?.id || null;
+        if (fallbackId) {
+          navigateToPage(fallbackId);
+        } else {
+          resetNavHistory(null);
+        }
+      }
+
+      void deleteLocalPageTree(pageId, idsArr).catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to delete page from disk.')
+      );
+    },
+    [activePageId, navigateToPage, pages, resetNavHistory]
+  );
+
+  const handleSaveSnapshot = useCallback(
+    (summary: string) => {
+      if (!activePage) return;
+      void saveLocalRevision(
+        activePage.id,
+        activePage.title,
+        activePage.contentHtml,
+        summary
+      )
+        .then((rev) => setRevisions((prev) => [rev, ...prev]))
+        .catch((err) =>
+          setSaveError(err instanceof Error ? err.message : 'Failed to save snapshot.')
+        );
+    },
+    [activePage]
+  );
+
+  const handleRestoreRevision = useCallback(
+    (rev: PageRevision) => {
+      if (!activePage) return;
+      handleSaveSnapshot(`Auto-backup before restoring "${rev.summary}"`);
+      const cleanHtml = sanitizeWikiHtml(rev.contentHtml);
+      const plain = extractPlainText(cleanHtml);
+      const links = extractLinkedPageIds(cleanHtml);
+
+      setPages((prev) =>
+        prev.map((p) =>
+          p.id === activePage.id
+            ? {
+                ...p,
+                title: rev.title,
+                contentHtml: cleanHtml,
+                plainText: plain,
+                linkedPageIds: links,
+                updatedAt: Date.now(),
+              }
+            : p
+        )
+      );
+      setTitleDraft(rev.title);
+      setIsEditing(true);
+      // Push restored HTML through TipTap/Yjs so every connected collaborator receives it live
+      editorRef.current?.replaceAllContent(cleanHtml);
+
+      void updateLocalPageContent(activePage.id, {
+        title: rev.title,
+        contentHtml: cleanHtml,
+      }).catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to restore revision.')
+      );
+    },
+    [activePage, handleSaveSnapshot]
+  );
+
+  const handleAssignPageStyleSet = useCallback(
+    (styleSetId: string | null) => {
+      if (!activePageId) return;
+      const nextId = styleSetId?.trim() || undefined;
+      setPages((prev) =>
+        prev.map((p) =>
+          p.id === activePageId ? { ...p, styleSetId: nextId, updatedAt: Date.now() } : p
+        )
+      );
+      void updateLocalPageContent(activePageId, { styleSetId: nextId ?? null }).catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to save page style assignment.')
+      );
+    },
+    [activePageId]
+  );
+
+  const handleSaveStyleSet = useCallback(
+    (
+      styleSet: PageStyleSet,
+      options?: { applyToCurrentPage?: boolean; setAsDefault?: boolean }
+    ) => {
+      const existingCustom = Array.isArray(profile?.styleSets) ? profile.styleSets : [];
+      const existsIdx = existingCustom.findIndex((s) => s.id === styleSet.id);
+      const nextStyleSets =
+        existsIdx >= 0
+          ? existingCustom.map((s) => (s.id === styleSet.id ? styleSet : s))
+          : [...existingCustom, styleSet].slice(0, 32);
+      const nextDefaultId = options?.setAsDefault
+        ? styleSet.id
+        : profile?.defaultStyleSetId || DEFAULT_STYLE_SET_ID;
+
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              styleSets: nextStyleSets,
+              defaultStyleSetId: nextDefaultId,
+              updatedAt: Date.now(),
+            }
+          : prev
+      );
+
+      void updateLocalWorkspaceStyles({
+        styleSets: nextStyleSets,
+        defaultStyleSetId: nextDefaultId,
+      })
+        .then((savedProfile) => setProfile(savedProfile))
+        .catch((err) =>
+          setSaveError(err instanceof Error ? err.message : 'Failed to save style collection.')
+        );
+
+      if (options?.applyToCurrentPage && activePageId) {
+        handleAssignPageStyleSet(styleSet.id);
+      }
+    },
+    [activePageId, handleAssignPageStyleSet, profile]
+  );
+
+  const handleSetDefaultStyleSet = useCallback(
+    (styleSetId: string) => {
+      setProfile((prev) =>
+        prev ? { ...prev, defaultStyleSetId: styleSetId, updatedAt: Date.now() } : prev
+      );
+      void updateLocalWorkspaceStyles({ defaultStyleSetId: styleSetId })
+        .then((savedProfile) => setProfile(savedProfile))
+        .catch((err) =>
+          setSaveError(err instanceof Error ? err.message : 'Failed to save default style set.')
+        );
+    },
+    []
+  );
+
+  const handleDeleteStyleSet = useCallback(
+    (styleSetId: string) => {
+      const builtInIds = new Set(BUILT_IN_STYLE_SETS.map((b) => b.id));
+      const isBuiltIn = builtInIds.has(styleSetId);
+      const existingCustom = Array.isArray(profile?.styleSets) ? profile.styleSets : [];
+      const nextStyleSets = existingCustom.filter((s) => s.id !== styleSetId);
+      const nextDefaultId =
+        !isBuiltIn && profile?.defaultStyleSetId === styleSetId
+          ? DEFAULT_STYLE_SET_ID
+          : profile?.defaultStyleSetId || DEFAULT_STYLE_SET_ID;
+
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              styleSets: nextStyleSets,
+              defaultStyleSetId: nextDefaultId,
+              updatedAt: Date.now(),
+            }
+          : prev
+      );
+
+      void updateLocalWorkspaceStyles({
+        styleSets: nextStyleSets,
+        defaultStyleSetId: nextDefaultId,
+      })
+        .then((savedProfile) => setProfile(savedProfile))
+        .catch((err) =>
+          setSaveError(err instanceof Error ? err.message : 'Failed to remove style collection.')
+        );
+
+      // If a custom (non-built-in) style set was deleted, revert any pages assigned to it back to default
+      if (!isBuiltIn) {
+        const affectedPages = pages.filter((p) => p.styleSetId === styleSetId);
+        if (affectedPages.length > 0) {
+          setPages((prev) =>
+            prev.map((p) => (p.styleSetId === styleSetId ? { ...p, styleSetId: undefined } : p))
+          );
+          for (const p of affectedPages) {
+            void updateLocalPageContent(p.id, { styleSetId: null }).catch(() => {
+              // non-fatal cleanup
+            });
+          }
+        }
+      }
+    },
+    [pages, profile]
+  );
+
+  const enterEditMode = useCallback(() => {
+    setIsEditing(true);
+    window.requestAnimationFrame(() => {
+      editorRef.current?.focusEditor();
+    });
+  }, []);
+
+  const exitEditMode = useCallback(() => {
+    setIsEditing(false);
+    setEmojiPickerOpen(false);
+    titleInputFocusedRef.current = false;
+  }, []);
+
+  if (bootState === 'loading') {
+    return (
+      <div className="min-h-screen flex items-center justify-center cx-canvas text-sm opacity-75">
+        Loading wiki…
+      </div>
+    );
+  }
+
+  if (bootState === 'locked') {
+    return (
+      <>
+        <LoginScreen
+          onUnlock={handleUnlock}
+          unlocking={unlocking}
+          authError={authError}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  if (!hasActiveProject) {
+    return (
+      <>
+        <ProjectLauncher
+          onRefreshStatus={hydrateWorkspace}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const wordCount = activePage?.plainText
+    ? activePage.plainText.trim().split(/\s+/).filter(Boolean).length
+    : 0;
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex cx-canvas">
+      <Sidebar
+        workspaceName={profile?.workspaceName || 'Conspectium'}
+        passwordProtected={passwordProtected}
+        pages={pages}
+        activePageId={activePageId}
+        desktopOpen={sidebarDesktopOpen}
+        mobileOpen={sidebarMobileOpen}
+        desktopWidth={effectiveLeftSidebarWidth}
+        isResizing={resizingSide === 'left'}
+        onStartResizeDesktop={handleStartResizeLeft}
+        onAdjustDesktopWidth={handleAdjustLeftWidth}
+        onResetDesktopWidth={() => setLeftSidebarWidth(DEFAULT_LEFT_SIDEBAR_WIDTH)}
+        onCloseMobile={() => setSidebarMobileOpen(false)}
+        onSelectPage={navigateToPage}
+        onCreatePage={(parentId, kind) => {
+          void handleCreatePage(parentId, kind);
+        }}
+        onDeletePage={handleDeletePage}
+        onMovePage={handleMovePage}
+        onOpenImport={() => setImportModalOpen(true)}
+        onOpenSettings={() => setSettingsModalOpen(true)}
+        onLockWorkspace={handleLockWorkspace}
+      />
+
+      <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
+        <header className="cx-app-header h-14 shrink-0 px-3 sm:px-5 border-b cx-header flex items-center justify-between gap-4">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarMobileOpen(true)}
+              className="cx-header-icon-btn lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[40px] min-w-[40px] flex items-center justify-center shrink-0"
+              aria-label="Open navigation menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSidebarDesktopOpen((v) => !v)}
+              className="cx-header-icon-btn hidden lg:flex p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[38px] min-w-[38px] items-center justify-center shrink-0"
+              title={sidebarDesktopOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+              aria-label={sidebarDesktopOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+            >
+              {sidebarDesktopOpen ? (
+                <PanelLeftClose className="w-4 h-4" />
+              ) : (
+                <PanelLeftOpen className="w-4 h-4" />
+              )}
+            </button>
+
+            {/* Browser-style Back / Forward Navigation */}
+            <div className="flex items-center gap-0.5 shrink-0 pr-1 border-r border-slate-200 dark:border-slate-800 mr-0.5">
+              <button
+                type="button"
+                onClick={handleGoBack}
+                disabled={!prevHistoryPage?.page}
+                className="cx-header-icon-btn p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center"
+                title={
+                  prevHistoryPage?.page
+                    ? `Back to ${prevHistoryPage.page.title}`
+                    : 'No previous page'
+                }
+                aria-label="Go back to previous page"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleGoForward}
+                disabled={!nextHistoryPage?.page}
+                className="cx-header-icon-btn p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center"
+                title={
+                  nextHistoryPage?.page
+                    ? `Forward to ${nextHistoryPage.page.title}`
+                    : 'No forward page'
+                }
+                aria-label="Go forward to next page"
+              >
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <nav
+              aria-label="Breadcrumb"
+              className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 min-w-0 overflow-hidden"
+            >
+              {breadcrumbs.map((crumb, idx) => {
+                const isLast = idx === breadcrumbs.length - 1;
+                return (
+                  <React.Fragment key={crumb.id}>
+                    {idx > 0 && <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />}
+                    <button
+                      type="button"
+                      onClick={() => navigateToPage(crumb.id)}
+                      className={`truncate max-w-[140px] sm:max-w-[200px] hover:text-slate-900 dark:hover:text-slate-100 transition-colors ${
+                        isLast ? 'font-medium text-slate-900 dark:text-slate-100' : ''
+                      }`}
+                    >
+                      {crumb.icon} {crumb.title}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <CollaboratorPresenceBar
+              currentUser={collaborator}
+              onlineUsers={onlineUsers}
+              activePageId={activePageId}
+              pages={pages}
+              onUpdateIdentity={handleUpdateCollaboratorIdentity}
+              onNavigatePage={navigateToPage}
+            />
+
+            <button
+              type="button"
+              onClick={() => (isEditing ? exitEditMode() : enterEditMode())}
+              disabled={!activePage}
+              className={`cx-header-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 min-h-[38px] disabled:opacity-40 ${
+                isEditing
+                  ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title={
+                isEditing
+                  ? 'Switch to View Only mode (hides editing ribbon)'
+                  : 'Click to edit this page'
+              }
+            >
+              {isEditing ? (
+                <>
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>View Only</span>
+                </>
+              ) : (
+                <>
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edit</span>
+                </>
+              )}
+            </button>
+
+            <PWAInstallButton variant="header" />
+
+            <button
+              type="button"
+              onClick={() => setHistoryModalOpen(true)}
+              disabled={!activePage}
+              className="cx-header-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+              title="View page revision history"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">History</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAiPanelOpen((v) => !v)}
+              className={`cx-header-btn inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
+                aiPanelOpen
+                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                  : 'bg-[#1a73e8] hover:bg-[#155ec2] text-white'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>AI Co-Writer</span>
+            </button>
+          </div>
+        </header>
+
+        {saveError && (
+          <div className="px-5 py-2.5 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900/60 flex items-center justify-between gap-3 text-xs text-red-700 dark:text-red-300">
+            <span className="truncate">{saveError}</span>
+            <button
+              type="button"
+              onClick={() => setSaveError(null)}
+              className="font-semibold underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <main className="cx-main-scroll flex-1 overflow-y-auto px-3 sm:px-6 lg:px-10 py-6 sm:py-8">
+          {activePage ? (
+            <div className="max-w-4xl mx-auto pb-24">
+              <article
+                style={pageStyleVars}
+                className="codexia-page-sheet rounded-2xl border shadow-sm px-5 sm:px-9 pt-6 sm:pt-8 pb-10 transition-colors"
+              >
+                <div className="cx-page-header mb-6">
+                  <div className="flex items-start gap-3">
+                    <div className="relative shrink-0">
+                      {isEditing ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setEmojiPickerOpen((v) => !v)}
+                            className="cx-page-icon-box w-12 h-12 rounded-xl border border-[var(--page-border)] bg-[var(--page-callout-bg)] hover:border-[var(--cx-accent)] flex items-center justify-center text-2xl transition-colors"
+                            title="Change page icon"
+                            aria-label="Change page emoji icon"
+                          >
+                            {activePage.icon || '📄'}
+                          </button>
+                          {emojiPickerOpen && (
+                            <EmojiPickerPopover
+                              currentIcon={activePage.icon}
+                              onSelect={handleIconChange}
+                              onClose={() => setEmojiPickerOpen(false)}
+                            />
+                          )}
+                        </>
+                      ) : (
+                        <div
+                          className="cx-page-icon-box w-12 h-12 rounded-xl border border-[var(--page-border)] bg-[var(--page-callout-bg)] flex items-center justify-center text-2xl select-none"
+                          aria-hidden="true"
+                        >
+                          {activePage.icon || '📄'}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={titleDraft}
+                          onFocus={() => {
+                            titleInputFocusedRef.current = true;
+                          }}
+                          onBlur={() => {
+                            titleInputFocusedRef.current = false;
+                          }}
+                          onChange={(e) => handleTitleChange(e.target.value)}
+                          placeholder="Untitled Page"
+                          className="cx-page-title-size w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight bg-transparent border-none outline-none"
+                        />
+                      ) : (
+                        <h1 className="cx-page-title-size w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight break-words">
+                          {activePage.title || 'Untitled Page'}
+                        </h1>
+                      )}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs codexia-page-meta">
+                        <span>{activePage.kind === 'collection' ? 'Collection' : 'Lore Page'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">{wordCount} words</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          Saved {formatRelativeTime(activePage.updatedAt)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setStyleModalOpen(true)}
+                          className="underline decoration-dotted underline-offset-2 hover:text-[var(--page-link)] transition-colors"
+                          title="Change or edit typography style collection for this page"
+                        >
+                          Style: {effectivePageStyleSet.name}
+                        </button>
+                        {!isEditing && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={enterEditMode}
+                              className="inline-flex items-center gap-1 underline decoration-dotted underline-offset-2 hover:text-[var(--page-link)] transition-colors"
+                              title="Switch to edit mode"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Edit page</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <WikiEditor
+                  key={activePage.id}
+                  ref={editorRef}
+                  page={activePage}
+                  allPages={pages}
+                  activeStyleSet={effectivePageStyleSet}
+                  editable={isEditing}
+                  collaborator={collaborator}
+                  useFullWikiContext={useFullWikiContext}
+                  pinnedContextPageIds={pinnedContextPageIds}
+                  onChangePinnedContextPageIds={handleChangePinnedContextPageIds}
+                  aiModel={
+                    (selectedAiModel && aiInfo?.availableModels?.some((m) => m.id === selectedAiModel)
+                      ? selectedAiModel
+                      : aiInfo?.model) || undefined
+                  }
+                  aiInfo={aiInfo}
+                  selectedAiModel={selectedAiModel}
+                  onChangeAiModel={handleChangeAiModel}
+                  onContentChange={handleContentChange}
+                  onNavigatePage={navigateToPage}
+                  onQuickCreateLinkedPage={async (title) => {
+                    const parentId =
+                      activePage.kind === 'collection' ? activePage.id : activePage.parentId;
+                    return handleCreatePage(parentId, 'page', {
+                      title,
+                      icon: '📄',
+                      contentHtml: `<p>Lore entry linked from <span data-wiki-link="true" data-page-id="${activePage.id}">${activePage.title}</span>.</p>`,
+                    });
+                  }}
+                  onSnapshotBeforeRewrite={handleSaveSnapshot}
+                  onOpenStyleManager={() => setStyleModalOpen(true)}
+                  onRequestEdit={enterEditMode}
+                  snippets={snippets}
+                  onSaveSnippet={handleSaveSnippet}
+                  onDeleteSnippet={handleDeleteSnippet}
+                />
+              </article>
+            </div>
+          ) : (
+            <div className="max-w-md mx-auto py-24 text-center space-y-4">
+              <h2 className="font-display text-2xl font-semibold cx-heading">
+                Your Codex is Empty
+              </h2>
+              <p className="text-sm cx-muted">
+                Create your first worldbuilding collection or lore page to start writing.
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleCreatePage('', 'collection')}
+                className="px-5 py-2.5 text-sm font-semibold cx-accent-btn rounded-xl"
+              >
+                Create First Collection
+              </button>
+            </div>
+          )}
+        </main>
+      </div>
+
+      <GeminiPanel
+        open={aiPanelOpen}
+        desktopWidth={effectiveRightPanelWidth}
+        isResizing={resizingSide === 'right'}
+        onStartResizeDesktop={handleStartResizeRight}
+        onAdjustDesktopWidth={handleAdjustRightWidth}
+        onResetDesktopWidth={() => setRightPanelWidth(DEFAULT_RIGHT_PANEL_WIDTH)}
+        onClose={() => setAiPanelOpen(false)}
+        currentPage={activePage}
+        allPages={pages}
+        aiInfo={aiInfo}
+        selectedModel={selectedAiModel}
+        onChangeModel={handleChangeAiModel}
+        useFullWikiContext={useFullWikiContext}
+        onToggleFullWikiContext={setUseFullWikiContext}
+        pinnedContextPageIds={pinnedContextPageIds}
+        onChangePinnedContextPageIds={handleChangePinnedContextPageIds}
+        lookupMode={lookupMode}
+        onChangeLookupMode={handleChangeLookupMode}
+        onNavigatePage={navigateToPage}
+        onInsertIntoCurrentPage={(richHtml) => {
+          setIsEditing(true);
+          handleSaveSnapshot('Before inserting AI draft');
+          editorRef.current?.insertRichHtmlAtCursor(richHtml);
+        }}
+        onReplaceCurrentPage={(richHtml) => {
+          setIsEditing(true);
+          handleSaveSnapshot('Before replacing page with AI Co-Writer draft');
+          editorRef.current?.replaceAllContent(richHtml);
+        }}
+        onCreatePageFromAi={async ({ title, icon, parentId, contentHtml }) => {
+          await handleCreatePage(parentId, 'page', { title, icon, contentHtml });
+        }}
+      />
+
+      <button
+        type="button"
+        onClick={() => setAiPanelOpen(true)}
+        aria-hidden={aiPanelOpen}
+        tabIndex={aiPanelOpen ? -1 : 0}
+        className={`fixed bottom-5 right-5 z-30 xl:hidden inline-flex items-center gap-2 px-4 py-3 rounded-full cx-accent-btn text-xs font-semibold shadow-lg min-h-[46px] transition-[opacity,transform] duration-200 ease-in-out motion-reduce:transition-none ${
+          aiPanelOpen
+            ? 'opacity-0 translate-y-2 scale-95 pointer-events-none'
+            : 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
+        }`}
+        aria-label="Open AI Co-Writer"
+      >
+        <Sparkles className="w-4 h-4" />
+        <span>AI Co-Writer</span>
+      </button>
+
+      <RevisionHistoryModal
+        open={historyModalOpen}
+        onClose={() => setHistoryModalOpen(false)}
+        page={activePage}
+        revisions={revisions}
+        onSaveSnapshot={handleSaveSnapshot}
+        onRestoreRevision={handleRestoreRevision}
+      />
+
+      <SettingsModal
+        open={settingsModalOpen}
+        onClose={() => setSettingsModalOpen(false)}
+        density={density}
+        onSelectDensity={handleSelectDensity}
+        theme={theme}
+        serverDefaultTheme={serverDefaultTheme}
+        hasCustomTheme={effectiveUserTheme !== null}
+        serverCustomThemes={serverCustomThemes}
+        localCustomThemes={localCustomThemes}
+        onSelectTheme={handleSelectTheme}
+        onResetThemeToDefault={handleResetThemeToDefault}
+        onSaveLocalCustomTheme={handleSaveLocalCustomTheme}
+        onDeleteLocalCustomTheme={handleDeleteLocalCustomTheme}
+      />
+
+      <StyleSetModal
+        open={styleModalOpen}
+        onClose={() => setStyleModalOpen(false)}
+        pageTitle={activePage?.title || 'Current Page'}
+        pageAssignedStyleSetId={activePage?.styleSetId}
+        defaultStyleSetId={profile?.defaultStyleSetId || DEFAULT_STYLE_SET_ID}
+        allStyleSets={allStyleSets}
+        overriddenBuiltInIds={overriddenBuiltInIds}
+        onAssignPageStyleSet={handleAssignPageStyleSet}
+        onSetDefaultStyleSet={handleSetDefaultStyleSet}
+        onSaveStyleSet={handleSaveStyleSet}
+        onDeleteStyleSet={handleDeleteStyleSet}
+        onPreviewStyleSet={setPreviewStyleSet}
+      />
+
+      <ImportPagesModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        allPages={pages}
+        defaultParentId={
+          activePage
+            ? activePage.kind === 'collection'
+              ? activePage.id
+              : activePage.parentId || ''
+            : ''
+        }
+        onImportPages={handleImportPages}
+      />
+
+      <OfflineIndicator />
+    </div>
+  );
+}

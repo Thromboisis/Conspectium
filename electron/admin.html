@@ -1,0 +1,726 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'self';"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Conspectium Server Control Panel</title>
+    <style>
+      :root {
+        --bg: #0d1117;
+        --surface: #161b22;
+        --surface-hover: #1f2630;
+        --border: #2a323d;
+        --text: #f0f6fc;
+        --muted: #8b949e;
+        --accent: #1a73e8;
+        --accent-hover: #155ec2;
+        --ok: #3fb950;
+        --warn: #d29922;
+        --danger: #f85149;
+        --code-bg: #0b0f14;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f6f8fa;
+          --surface: #ffffff;
+          --surface-hover: #f0f3f6;
+          --border: #d8dee4;
+          --text: #1f2328;
+          --muted: #59636e;
+          --accent: #1a73e8;
+          --accent-hover: #155ec2;
+          --ok: #1a7f37;
+          --warn: #9a6700;
+          --danger: #cf222e;
+          --code-bg: #f3f5f7;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        font-size: 13px;
+        line-height: 1.45;
+        user-select: none;
+      }
+      .shell {
+        display: flex;
+        flex-direction: column;
+        min-height: 100vh;
+        padding: 18px 20px 16px;
+        gap: 13px;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        min-width: 0;
+      }
+      .brand img {
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
+        flex-shrink: 0;
+      }
+      .brand h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      .status-line {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--ok);
+        flex-shrink: 0;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 13px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      .card-highlight {
+        border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+      }
+      .card-title {
+        font-size: 11px;
+        font-weight: 650;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .kv-label {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .kv-value {
+        font-weight: 600;
+        font-size: 12px;
+        text-align: right;
+      }
+      .mono-box {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11.5px;
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 7px 10px;
+        color: var(--text);
+        word-break: break-all;
+        user-select: text;
+      }
+      .url-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .url-row .mono-box {
+        flex: 1;
+        min-width: 0;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .inline-form {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 9px 10px;
+        border-radius: 9px;
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+      }
+      .inline-form input[type='text'] {
+        flex: 1;
+        min-width: 170px;
+        font-family: inherit;
+        font-size: 12px;
+        padding: 6px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        outline: none;
+      }
+      .inline-form input[type='text']:focus,
+      select:focus {
+        border-color: var(--accent);
+      }
+      select {
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 5px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--code-bg);
+        color: var(--text);
+        outline: none;
+        cursor: pointer;
+      }
+      .empty-prompt {
+        font-size: 12px;
+        color: var(--muted);
+        margin: 0;
+        line-height: 1.5;
+      }
+      button {
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        border-radius: 8px;
+        padding: 7px 12px;
+        cursor: pointer;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+      }
+      button:hover:not(:disabled) {
+        background: var(--surface-hover);
+        border-color: var(--accent);
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+      .btn-primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+      .btn-danger {
+        color: var(--danger);
+        border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+      }
+      .btn-danger:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+        border-color: var(--danger);
+      }
+      .btn-sm {
+        padding: 5px 10px;
+        font-size: 11.5px;
+      }
+      .update-banner {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 13px;
+        border-radius: 10px;
+        border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+        background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+      }
+      .update-banner-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .update-banner-text {
+        font-size: 12px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      .update-banner-sub {
+        font-size: 11px;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+        margin-top: 2px;
+      }
+      .update-progress-track {
+        width: 100%;
+        height: 6px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--border) 75%, transparent);
+        overflow: hidden;
+      }
+      .update-progress-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: var(--accent);
+        transition: width 160ms ease;
+      }
+      .version-tag {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--muted);
+        margin-left: 5px;
+      }
+      .ok-text {
+        color: var(--ok);
+      }
+      .warn-text {
+        color: var(--warn);
+      }
+      .notice {
+        font-size: 11.5px;
+        line-height: 1.4;
+      }
+      .toggle-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        cursor: pointer;
+        padding: 2px 0;
+      }
+      .toggle-item input {
+        width: 16px;
+        height: 16px;
+        accent-color: var(--accent);
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .toggle-sub {
+        display: block;
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 1px;
+      }
+      .theme-divider {
+        border-top: 1px solid var(--border);
+        padding-top: 9px;
+        margin-top: 2px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .custom-theme-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .custom-theme-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 9px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--code-bg);
+      }
+      .custom-theme-meta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+      }
+      .theme-swatch-mini {
+        width: 34px;
+        height: 24px;
+        border-radius: 5px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        overflow: hidden;
+        display: flex;
+        flex-shrink: 0;
+      }
+      .theme-swatch-mini-side {
+        width: 11px;
+        height: 100%;
+      }
+      .theme-swatch-mini-body {
+        flex: 1;
+        padding: 4px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .theme-swatch-line {
+        height: 3px;
+        border-radius: 99px;
+      }
+      .color-grid {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 6px;
+        width: 100%;
+      }
+      .color-field {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        font-size: 10.5px;
+        color: var(--muted);
+      }
+      .color-field input[type='color'] {
+        width: 100%;
+        height: 28px;
+        padding: 1px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        cursor: pointer;
+      }
+      .theme-preview-card {
+        width: 100%;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        overflow: hidden;
+        display: flex;
+        min-height: 66px;
+      }
+      .theme-preview-sidebar {
+        width: 30%;
+        padding: 8px;
+        font-size: 10.5px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .theme-preview-main {
+        flex: 1;
+        padding: 8px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .theme-preview-heading {
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.2;
+      }
+      .theme-preview-text {
+        font-size: 11px;
+        line-height: 1.35;
+      }
+      .theme-preview-pill {
+        align-self: flex-start;
+        font-size: 10px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 5px;
+        margin-top: 2px;
+      }
+      .footer {
+        margin-top: auto;
+        padding-top: 4px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="header">
+        <div class="brand">
+          <img src="icon.png" alt="Conspectium" />
+          <div>
+            <h1>Conspectium Server <span id="appVersionText" class="version-tag"></span></h1>
+            <div class="status-line">
+              <span class="dot"></span>
+              <span id="serverStatusText">Running locally…</span>
+            </div>
+          </div>
+        </div>
+        <div class="actions" style="flex-shrink: 0">
+          <button id="checkUpdatesBtn" type="button" class="btn-sm">Check for Updates</button>
+          <button id="openBrowserBtn" type="button" class="btn-primary">Open Wiki</button>
+        </div>
+      </header>
+
+      <!-- Update Available Banner -->
+      <div id="updateBanner" class="update-banner hidden">
+        <div class="update-banner-row">
+          <div style="min-width: 0">
+            <div id="updateBannerText" class="update-banner-text">Update available</div>
+            <div id="updateBannerSub" class="update-banner-sub hidden"></div>
+          </div>
+          <div class="actions" style="flex-shrink: 0">
+            <button id="releaseNotesBtn" type="button" class="btn-sm hidden">Release Notes</button>
+            <button id="downloadUpdateBtn" type="button" class="btn-primary btn-sm">Download Update</button>
+          </div>
+        </div>
+        <div id="updateProgressTrack" class="update-progress-track hidden">
+          <div id="updateProgressFill" class="update-progress-fill"></div>
+        </div>
+      </div>
+
+      <!-- Manual Update Check Status Notice -->
+      <div id="updateStatusNotice" class="notice hidden" style="text-align: left"></div>
+
+      <!-- Wiki Project Management -->
+      <section id="projectCard" class="card">
+        <div class="card-title">
+          <span>Wiki Project</span>
+          <span id="projectBadge" class="kv-value">Checking…</span>
+        </div>
+
+        <!-- Shown on first run / when no project is open yet -->
+        <div id="noProjectState" class="hidden" style="display: flex; flex-direction: column; gap: 9px">
+          <p class="empty-prompt">
+            No project is open yet. Start a blank wiki project, open an existing Conspectium folder, or
+            deploy an example worldbuilding wiki to see how Conspectium works.
+          </p>
+          <div class="actions">
+            <button id="firstNewProjectBtn" type="button" class="btn-primary btn-sm">
+              Start New Project
+            </button>
+            <button id="firstOpenProjectBtn" type="button" class="btn-sm">
+              Open Existing Project…
+            </button>
+            <button id="firstExampleBtn" type="button" class="btn-sm">
+              Deploy Example Project…
+            </button>
+          </div>
+        </div>
+
+        <!-- Shown when a project is active -->
+        <div id="activeProjectState" class="hidden" style="display: flex; flex-direction: column; gap: 9px">
+          <div id="projectFolderPath" class="mono-box">Loading…</div>
+          <div class="actions">
+            <button id="newProjectBtn" type="button" class="btn-sm">New Project</button>
+            <button id="openExistingBtn" type="button" class="btn-sm">Open Existing…</button>
+            <button id="openFolderBtn" type="button" class="btn-sm">Open Folder</button>
+            <button id="deployExampleBtn" type="button" class="btn-sm">Deploy Example…</button>
+          </div>
+          <div class="theme-divider">
+            <div class="row">
+              <span>
+                Default page style
+                <span class="toggle-sub">Default typography &amp; canvas style for pages in this project</span>
+              </span>
+              <select id="defaultPageStyleSelect" aria-label="Default project page style">
+                <option value="dark-chronicle">Dark Chronicle</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Compact inline prompt for naming a new project before choosing its folder -->
+        <div id="newProjectForm" class="inline-form hidden">
+          <input
+            id="newProjectNameInput"
+            type="text"
+            placeholder="Project name (e.g., My World Wiki)"
+            maxlength="120"
+          />
+          <button id="confirmNewProjectBtn" type="button" class="btn-primary btn-sm">
+            Choose Folder &amp; Create…
+          </button>
+          <button id="cancelNewProjectBtn" type="button" class="btn-sm">Cancel</button>
+        </div>
+
+        <div id="folderNotice" class="notice hidden"></div>
+      </section>
+
+      <!-- Access URLs & Network Binding -->
+      <section class="card">
+        <div class="card-title">
+          <span>Browser Access &amp; Network</span>
+          <span id="accessLockBadge" class="kv-value ok-text">Localhost Only</span>
+        </div>
+        <div class="url-row">
+          <div id="localUrlText" class="mono-box">http://localhost:3000</div>
+          <button id="copyLocalBtn" type="button" class="btn-sm">Copy</button>
+        </div>
+        <label class="toggle-item">
+          <span>
+            Allow external / LAN access
+            <span class="toggle-sub">
+              Off = localhost (127.0.0.1) only on this computer. On = accessible on your local network.
+            </span>
+          </span>
+          <input id="prefAllowExternalAccess" type="checkbox" />
+        </label>
+        <div id="lanUrlContainer" class="hidden">
+          <div class="kv-label" style="margin-bottom: 5px">Same Wi-Fi / Phone Access (LAN)</div>
+          <div id="lanUrlList" style="display: flex; flex-direction: column; gap: 6px"></div>
+        </div>
+        <div id="networkNotice" class="notice hidden"></div>
+      </section>
+
+      <!-- AI & .env Configuration -->
+      <section class="card">
+        <div class="card-title">
+          <span>AI Provider &amp; .env Config</span>
+          <span id="aiKeyBadge" class="kv-value">Checking…</span>
+        </div>
+        <div class="row">
+          <span class="kv-label">Active Provider</span>
+          <span id="aiProviderText" class="kv-value">—</span>
+        </div>
+        <div class="row">
+          <span>
+            Default AI model
+            <span class="toggle-sub">Default for AI Co-Writer (users can override in browser)</span>
+          </span>
+          <select id="defaultAiModelSelect" aria-label="Default AI model">
+            <option value="gemini-4-hydrogen">Gemini 4 Flash</option>
+          </select>
+        </div>
+        <div id="envFilePath" class="mono-box">Loading…</div>
+        <div class="actions">
+          <button id="reloadEnvBtn" type="button" class="btn-primary btn-sm">Reload .env Now</button>
+          <button id="openEnvBtn" type="button" class="btn-sm">Open .env Folder</button>
+        </div>
+        <div id="envNotice" class="notice hidden"></div>
+      </section>
+
+      <!-- Server Appearance, Tray & Startup -->
+      <section class="card">
+        <div class="card-title"><span>Server Appearance, Tray &amp; Startup</span></div>
+        <div class="row">
+          <span>
+            Default wiki theme
+            <span class="toggle-sub">Default theme for browsers until a user picks their own</span>
+          </span>
+          <select id="defaultThemeSelect" aria-label="Default wiki theme">
+            <option value="light">Daylight (Light)</option>
+            <option value="parchment">Parchment (Warm Light)</option>
+            <option value="sage">Botanical (Soft Light)</option>
+            <option value="dark" selected>Obsidian (Dark)</option>
+            <option value="midnight">Midnight Ink (Dark)</option>
+            <option value="tavern">Hearthstone (Warm Dark)</option>
+          </select>
+        </div>
+
+        <!-- Shared Custom Themes (available to all web users) -->
+        <div class="theme-divider">
+          <div class="row">
+            <span>
+              Shared custom themes
+              <span class="toggle-sub">Shown to everyone in the web interface</span>
+            </span>
+            <button id="newSharedThemeBtn" type="button" class="btn-sm">+ Create Theme</button>
+          </div>
+
+          <div id="sharedCustomThemesList" class="custom-theme-list"></div>
+
+          <div id="sharedThemeForm" class="inline-form hidden" style="flex-direction: column; gap: 9px">
+            <input
+              id="sharedThemeNameInput"
+              type="text"
+              placeholder="Theme name (e.g., Astral Citadel)"
+              maxlength="48"
+            />
+            <div class="color-grid">
+              <label class="color-field">
+                <span>Canvas</span>
+                <input id="sharedColorBg" type="color" value="#121624" />
+              </label>
+              <label class="color-field">
+                <span>Sidebar</span>
+                <input id="sharedColorSidebar" type="color" value="#1a2136" />
+              </label>
+              <label class="color-field">
+                <span>Heading</span>
+                <input id="sharedColorHeading" type="color" value="#ffffff" />
+              </label>
+              <label class="color-field">
+                <span>Text</span>
+                <input id="sharedColorText" type="color" value="#d6e0f5" />
+              </label>
+              <label class="color-field">
+                <span>Accent</span>
+                <input id="sharedColorAccent" type="color" value="#6366f1" />
+              </label>
+            </div>
+
+            <div id="sharedThemePreview" class="theme-preview-card">
+              <div id="previewSidebar" class="theme-preview-sidebar">
+                <strong id="previewBrand">Conspectium</strong>
+                <span>Lore Page</span>
+              </div>
+              <div id="previewMain" class="theme-preview-main">
+                <div id="previewHeading" class="theme-preview-heading">Chapter Heading</div>
+                <div id="previewText" class="theme-preview-text">
+                  Readable lore body copy on your custom background.
+                </div>
+                <span id="previewAccent" class="theme-preview-pill">Accent Action</span>
+              </div>
+            </div>
+
+            <div class="actions" style="justify-content: flex-end">
+              <button id="cancelSharedThemeBtn" type="button" class="btn-sm">Cancel</button>
+              <button id="saveSharedThemeBtn" type="button" class="btn-primary btn-sm">
+                Save Shared Theme
+              </button>
+            </div>
+          </div>
+
+          <div id="themeNotice" class="notice hidden"></div>
+        </div>
+        <label class="toggle-item">
+          <span>
+            Keep running in system tray on close
+            <span class="toggle-sub">Hides this window without stopping your wiki server</span>
+          </span>
+          <input id="prefMinimizeToTray" type="checkbox" checked />
+        </label>
+        <label class="toggle-item">
+          <span>
+            Open wiki in browser on startup
+            <span class="toggle-sub">Automatically launches your default browser when Conspectium starts</span>
+          </span>
+          <input id="prefOpenBrowser" type="checkbox" />
+        </label>
+        <label id="loginItemRow" class="toggle-item">
+          <span>
+            Start Conspectium on system login
+            <span class="toggle-sub">Automatically brings your self-hosted wiki back online after reboot</span>
+          </span>
+          <input id="prefStartOnLogin" type="checkbox" />
+        </label>
+      </section>
+
+      <footer class="footer">
+        <button id="hideToTrayBtn" type="button">Hide to Tray</button>
+        <button id="quitBtn" type="button" class="btn-danger">Stop Server &amp; Quit</button>
+      </footer>
+    </div>
+
+    <script src="admin.js"></script>
+  </body>
+</html>

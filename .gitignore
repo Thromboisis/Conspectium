@@ -1,0 +1,15 @@
+node_modules/
+build/
+!build/icon.png
+!build/icons/
+!build/icons/512x512.png
+dist/
+dist-server/
+release/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+codexia-data/
+.codexia-settings.json

@@ -1,0 +1,1548 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDownToLine,
+  BookMarked,
+  BookOpenCheck,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  Cpu,
+  FileCheck2,
+  FilePlus2,
+  Loader2,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  deleteAiChatSessionRemote,
+  deleteAiInlineHistoryEntryRemote,
+  fetchAiHistory,
+  fetchLoreIndexStatus,
+  refreshAiLoreIndex,
+  saveAiChatSessionRemote,
+  sendAiChat,
+} from '../lib/geminiClient';
+import {
+  detectRequestedHeaderColor,
+  extractSuggestedTitleFromMarkdown,
+  formatRelativeTime,
+  getPagePathString,
+  markdownToRichHtml,
+} from '../lib/wikiUtils';
+import { ContextPagesSelector } from './ContextPagesSelector';
+import type {
+  ActiveAiConfigInfo,
+  AiChatSession,
+  AiInlineHistoryEntry,
+  AiLookupMode,
+  ChatMessage,
+  LoreIndexStatus,
+  WikiPage,
+} from '../types/wiki';
+
+interface GeminiPanelProps {
+  open: boolean;
+  desktopWidth: number;
+  isResizing?: boolean;
+  onStartResizeDesktop: (e: React.PointerEvent) => void;
+  onAdjustDesktopWidth: (delta: number) => void;
+  onResetDesktopWidth: () => void;
+  onClose: () => void;
+  currentPage: WikiPage | null;
+  allPages: WikiPage[];
+  aiInfo: ActiveAiConfigInfo | null;
+  selectedModel: string | null;
+  onChangeModel: (model: string | null) => void;
+  useFullWikiContext: boolean;
+  onToggleFullWikiContext: (val: boolean) => void;
+  pinnedContextPageIds: string[];
+  onChangePinnedContextPageIds: (ids: string[]) => void;
+  lookupMode: AiLookupMode;
+  onChangeLookupMode: (mode: AiLookupMode) => void;
+  onInsertIntoCurrentPage: (richHtml: string) => void;
+  onReplaceCurrentPage: (richHtml: string) => void;
+  onNavigatePage: (pageId: string) => void;
+  onCreatePageFromAi: (params: {
+    title: string;
+    icon: string;
+    parentId: string;
+    contentHtml: string;
+  }) => Promise<void>;
+}
+
+const STARTER_PROMPTS = [
+  'Audit my wiki for lore contradictions between factions and realms.',
+  'Draft a rival merchant guild with a royal-blue comparison table matching existing factions.',
+  'Create a new volcanic biome entry connected to The Glass Archipelago and Aether Resonance.',
+];
+
+function formatCharEstimate(chars: number): string {
+  if (chars >= 1000) {
+    return `~${(chars / 1000).toFixed(1)}k chars`;
+  }
+  return `${chars} chars`;
+}
+
+export const GeminiPanel: React.FC<GeminiPanelProps> = ({
+  open,
+  desktopWidth,
+  isResizing = false,
+  onStartResizeDesktop,
+  onAdjustDesktopWidth,
+  onResetDesktopWidth,
+  onClose,
+  currentPage,
+  allPages,
+  aiInfo,
+  selectedModel,
+  onChangeModel,
+  useFullWikiContext,
+  onToggleFullWikiContext,
+  pinnedContextPageIds,
+  onChangePinnedContextPageIds,
+  lookupMode,
+  onChangeLookupMode,
+  onInsertIntoCurrentPage,
+  onReplaceCurrentPage,
+  onNavigatePage,
+  onCreatePageFromAi,
+}) => {
+  const availableModels = aiInfo?.availableModels || [];
+  const serverDefaultModel = aiInfo?.model || '';
+  const validSelectedModel =
+    selectedModel && availableModels.some((m) => m.id === selectedModel) ? selectedModel : null;
+  const effectiveModel = validSelectedModel || serverDefaultModel;
+  const activeModelOption = availableModels.find((m) => m.id === effectiveModel);
+  const serverDefaultOption = availableModels.find((m) => m.id === serverDefaultModel);
+  const defaultModelDisplay = serverDefaultOption?.label || serverDefaultModel || 'Default';
+  const [activeTab, setActiveTab] = useState<'chat' | 'history'>('chat');
+  const [historySubTab, setHistorySubTab] = useState<'chats' | 'inline'>('chats');
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [loadingStage, setLoadingStage] = useState('Reviewing summarized lore index…');
+  const [error, setError] = useState<string | null>(null);
+  const [insertedId, setInsertedId] = useState<string | null>(null);
+  const [confirmReplaceMsgId, setConfirmReplaceMsgId] = useState<string | null>(null);
+  const [replacedId, setReplacedId] = useState<string | null>(null);
+
+  // Persistent AI History state
+  const [chatSessions, setChatSessions] = useState<AiChatSession[]>([]);
+  const [inlineEntries, setInlineEntries] = useState<AiInlineHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historySearch, setHistorySearch] = useState('');
+  const [filterCurrentPageOnly, setFilterCurrentPageOnly] = useState(false);
+  const [expandedInlineId, setExpandedInlineId] = useState<string | null>(null);
+  const [copiedHistoryId, setCopiedHistoryId] = useState<string | null>(null);
+  const [insertedHistoryId, setInsertedHistoryId] = useState<string | null>(null);
+
+  // Checked page IDs per pending lookup message ID
+  const [selectedLookupIds, setSelectedLookupIds] = useState<Record<string, string[]>>({});
+
+  // Summarized Lore Index state
+  const [indexStatus, setIndexStatus] = useState<LoreIndexStatus | null>(null);
+  const [indexingBusy, setIndexingBusy] = useState(false);
+  const [indexNotice, setIndexNotice] = useState<string | null>(null);
+
+  const [creatingForMsgId, setCreatingForMsgId] = useState<string | null>(null);
+  const [newPageTitle, setNewPageTitle] = useState('');
+  const [newPageIcon, setNewPageIcon] = useState('📄');
+  const [newPageParentId, setNewPageParentId] = useState('');
+  const [creatingBusy, setCreatingBusy] = useState(false);
+
+  const scrollEndRef = useRef<HTMLDivElement>(null);
+
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const data = await fetchAiHistory();
+      setChatSessions(data.chatSessions);
+      setInlineEntries(data.inlineEntries);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Unable to load AI history.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  const persistConversation = useCallback(
+    async (
+      nextMessages: ChatMessage[],
+      meta?: { model?: string; providerLabel?: string }
+    ) => {
+      const storable = nextMessages.filter((m) => !m.pendingLookup && m.content.trim().length > 0);
+      if (storable.length === 0) return;
+      try {
+        const saved = await saveAiChatSessionRemote({
+          id: activeSessionId,
+          pageId: currentPage?.id || null,
+          pageTitle: currentPage?.title || undefined,
+          model: meta?.model || effectiveModel || undefined,
+          providerLabel: meta?.providerLabel || aiInfo?.providerLabel || undefined,
+          messages: storable,
+        });
+        setActiveSessionId(saved.id);
+        setChatSessions((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
+      } catch {
+        // Non-fatal: chat stays interactive in memory even if disk write fails
+      }
+    },
+    [activeSessionId, aiInfo?.providerLabel, currentPage?.id, currentPage?.title, effectiveModel]
+  );
+
+  useEffect(() => {
+    if (activeTab === 'chat') {
+      scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, loading, activeTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadHistory();
+  }, [open, loadHistory]);
+
+  useEffect(() => {
+    if (open && activeTab === 'history') {
+      void loadHistory();
+    }
+  }, [open, activeTab, loadHistory]);
+
+  useEffect(() => {
+    if (!open || !useFullWikiContext) return;
+    let active = true;
+    void fetchLoreIndexStatus()
+      .then((status) => {
+        if (active) setIndexStatus(status);
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, useFullWikiContext, allPages.length]);
+
+  const startNewChat = () => {
+    setActiveSessionId(null);
+    setMessages([]);
+    setSelectedLookupIds({});
+    setError(null);
+    setCreatingForMsgId(null);
+    setConfirmReplaceMsgId(null);
+    setActiveTab('chat');
+  };
+
+  const handleResumeChatSession = (session: AiChatSession) => {
+    setActiveSessionId(session.id);
+    setMessages(session.messages);
+    setSelectedLookupIds({});
+    setError(null);
+    setCreatingForMsgId(null);
+    setConfirmReplaceMsgId(null);
+    setActiveTab('chat');
+  };
+
+  const handleDeleteChatSession = async (sessionId: string) => {
+    try {
+      await deleteAiChatSessionRemote(sessionId);
+      setChatSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      if (activeSessionId === sessionId) {
+        setActiveSessionId(null);
+      }
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Failed to delete chat thread.');
+    }
+  };
+
+  const handleDeleteInlineEntry = async (entryId: string) => {
+    try {
+      await deleteAiInlineHistoryEntryRemote(entryId);
+      setInlineEntries((prev) => prev.filter((e) => e.id !== entryId));
+      if (expandedInlineId === entryId) {
+        setExpandedInlineId(null);
+      }
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Failed to delete inline entry.');
+    }
+  };
+
+  const handleCopyText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedHistoryId(id);
+      setTimeout(() => setCopiedHistoryId((curr) => (curr === id ? null : curr)), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleInsertInlineHistory = (entry: AiInlineHistoryEntry) => {
+    const color = detectRequestedHeaderColor(entry.instruction || entry.rewrittenMarkdown);
+    const html = markdownToRichHtml(entry.rewrittenMarkdown, allPages, color);
+    onInsertIntoCurrentPage(html);
+    setInsertedHistoryId(entry.id);
+    setTimeout(() => setInsertedHistoryId((curr) => (curr === entry.id ? null : curr)), 2000);
+  };
+
+  const filteredChatSessions = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return chatSessions.filter((s) => {
+      if (filterCurrentPageOnly && currentPage && s.pageId !== currentPage.id) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.title.toLowerCase().includes(q) ||
+        (s.pageTitle || '').toLowerCase().includes(q) ||
+        (s.model || '').toLowerCase().includes(q) ||
+        s.messages.some((m) => m.content.toLowerCase().includes(q))
+      );
+    });
+  }, [chatSessions, currentPage, filterCurrentPageOnly, historySearch]);
+
+  const filteredInlineEntries = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return inlineEntries.filter((e) => {
+      if (filterCurrentPageOnly && currentPage && e.pageId !== currentPage.id) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        e.instruction.toLowerCase().includes(q) ||
+        e.pageTitle.toLowerCase().includes(q) ||
+        e.model.toLowerCase().includes(q) ||
+        e.rewrittenMarkdown.toLowerCase().includes(q) ||
+        e.selectedText.toLowerCase().includes(q)
+      );
+    });
+  }, [inlineEntries, currentPage, filterCurrentPageOnly, historySearch]);
+
+  const handleRefreshAiSummaries = async () => {
+    if (indexingBusy) return;
+    setIndexingBusy(true);
+    setIndexNotice(null);
+    setError(null);
+    try {
+      const res = await refreshAiLoreIndex(false);
+      setIndexStatus(res.status);
+      setIndexNotice(
+        res.updatedCount > 0
+          ? `AI-summarized ${res.updatedCount} updated ${res.updatedCount === 1 ? 'page' : 'pages'}.`
+          : 'All pages are already AI-summarized.'
+      );
+      setTimeout(() => setIndexNotice(null), 3500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not refresh AI summaries.');
+    } finally {
+      setIndexingBusy(false);
+    }
+  };
+
+  const handleSend = async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim();
+    if (!text || loading) return;
+
+    const userMsg: ChatMessage = {
+      id: `msg-${Date.now()}-u`,
+      role: 'user',
+      content: text,
+      createdAt: Date.now(),
+      usedFullWikiContext: useFullWikiContext,
+    };
+
+    // Clear any unresolved old approval cards when user starts a new message
+    const baseMessages = messages.filter((m) => !m.pendingLookup);
+    const nextHistory = [...baseMessages, userMsg];
+    setMessages(nextHistory);
+    setInput('');
+    setLoading(true);
+    setLoadingStage(
+      useFullWikiContext
+        ? lookupMode === 'auto'
+          ? 'Checking lore summaries & fetching needed details…'
+          : 'Checking summarized lore index…'
+        : 'Drafting response…'
+    );
+    setError(null);
+
+    try {
+      const result = await sendAiChat({
+        messages: nextHistory,
+        currentPage,
+        useFullWikiContext,
+        lookupMode,
+        contextPageIds: pinnedContextPageIds,
+        model: effectiveModel || undefined,
+      });
+
+      if (result.status === 'needs_approval' && result.lookupRequest) {
+        const pendingId = `msg-${Date.now()}-lookup`;
+        const defaultIds = result.lookupRequest.pages.map((p) => p.id);
+        setSelectedLookupIds((prev) => ({ ...prev, [pendingId]: defaultIds }));
+
+        const approvalMsg: ChatMessage = {
+          id: pendingId,
+          role: 'assistant',
+          content: '',
+          createdAt: Date.now(),
+          usedFullWikiContext: useFullWikiContext,
+          totalPagesInWiki: result.totalPagesInWiki,
+          estimatedCharsSent: result.estimatedCharsSent,
+          fullWikiChars: result.fullWikiChars,
+          pendingLookup: result.lookupRequest,
+        };
+        setMessages((prev) => [...prev, approvalMsg]);
+      } else {
+        const assistantMsg: ChatMessage = {
+          id: `msg-${Date.now()}-a`,
+          role: 'assistant',
+          content: result.reply,
+          createdAt: Date.now(),
+          usedFullWikiContext: useFullWikiContext,
+          matchedSources: result.matchedSources,
+          totalPagesInWiki: result.totalPagesInWiki,
+          estimatedCharsSent: result.estimatedCharsSent,
+          fullWikiChars: result.fullWikiChars,
+          lookupReason: result.lookupReason,
+          autoFetchedCount: result.autoFetchedCount,
+        };
+        const updatedMessages = [...nextHistory, assistantMsg];
+        setMessages(updatedMessages);
+        void persistConversation(updatedMessages, {
+          model: result.model,
+          providerLabel: result.providerLabel,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to reach AI provider right now.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const toggleLookupPage = (msgId: string, pageId: string) => {
+    setSelectedLookupIds((prev) => {
+      const current = prev[msgId] || [];
+      const next = current.includes(pageId)
+        ? current.filter((id) => id !== pageId)
+        : [...current, pageId];
+      return { ...prev, [msgId]: next };
+    });
+  };
+
+  const handleResolveLookup = async (
+    pendingMsg: ChatMessage,
+    decision: 'send-selected' | 'summaries-only'
+  ) => {
+    if (loading || !pendingMsg.pendingLookup) return;
+    const chosenIds =
+      decision === 'send-selected' ? selectedLookupIds[pendingMsg.id] || [] : [];
+    const skipLookup = decision === 'summaries-only' || chosenIds.length === 0;
+
+    setLoading(true);
+    setLoadingStage(
+      skipLookup
+        ? 'Answering using summarized index only…'
+        : `Sending ${chosenIds.length} full ${chosenIds.length === 1 ? 'page' : 'pages'} & drafting…`
+    );
+    setError(null);
+
+    const historyWithoutPending = messages.filter((m) => m.id !== pendingMsg.id);
+
+    try {
+      const result = await sendAiChat({
+        messages: historyWithoutPending,
+        currentPage,
+        useFullWikiContext,
+        lookupMode,
+        approvedPageIds: skipLookup ? undefined : chosenIds,
+        contextPageIds: pinnedContextPageIds,
+        skipLookup,
+        model: effectiveModel || undefined,
+      });
+
+      const finalMsg: ChatMessage = {
+        id: `msg-${Date.now()}-a`,
+        role: 'assistant',
+        content: result.reply,
+        createdAt: Date.now(),
+        usedFullWikiContext: useFullWikiContext,
+        matchedSources: result.matchedSources,
+        totalPagesInWiki: result.totalPagesInWiki,
+        estimatedCharsSent: result.estimatedCharsSent,
+        fullWikiChars: result.fullWikiChars,
+        lookupReason: skipLookup ? undefined : pendingMsg.pendingLookup.reason,
+      };
+
+      const updatedMessages = [...historyWithoutPending, finalMsg];
+      setMessages(updatedMessages);
+      void persistConversation(updatedMessages, {
+        model: result.model,
+        providerLabel: result.providerLabel,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to complete lookup request.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleInsertMessage = (msg: ChatMessage) => {
+    const color = detectRequestedHeaderColor(msg.content);
+    const html = markdownToRichHtml(msg.content, allPages, color);
+    onInsertIntoCurrentPage(html);
+    setInsertedId(msg.id);
+    setTimeout(() => setInsertedId((curr) => (curr === msg.id ? null : curr)), 2000);
+  };
+
+  const handleConfirmReplacePage = (msg: ChatMessage) => {
+    if (!currentPage) return;
+    const color = detectRequestedHeaderColor(msg.content);
+    const html = markdownToRichHtml(msg.content, allPages, color);
+    onReplaceCurrentPage(html);
+    setConfirmReplaceMsgId(null);
+    setReplacedId(msg.id);
+    setTimeout(() => setReplacedId((curr) => (curr === msg.id ? null : curr)), 2200);
+  };
+
+  const openCreatePageForm = (msg: ChatMessage) => {
+    setConfirmReplaceMsgId(null);
+    setCreatingForMsgId(msg.id);
+    setNewPageTitle(extractSuggestedTitleFromMarkdown(msg.content));
+    setNewPageIcon('📄');
+    if (currentPage) {
+      setNewPageParentId(
+        currentPage.kind === 'collection' ? currentPage.id : currentPage.parentId || ''
+      );
+    } else {
+      setNewPageParentId('');
+    }
+  };
+
+  const confirmCreateNewPage = async (msg: ChatMessage) => {
+    if (!newPageTitle.trim() || creatingBusy) return;
+    setCreatingBusy(true);
+    try {
+      const color = detectRequestedHeaderColor(msg.content);
+      const html = markdownToRichHtml(msg.content, allPages, color);
+      await onCreatePageFromAi({
+        title: newPageTitle.trim(),
+        icon: newPageIcon.trim() || '📄',
+        parentId: newPageParentId,
+        contentHtml: html,
+      });
+      setCreatingForMsgId(null);
+    } finally {
+      setCreatingBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className={`fixed inset-0 bg-slate-950/45 z-40 xl:hidden transition-opacity duration-300 ease-in-out motion-reduce:transition-none ${
+          open ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
+        onClick={onClose}
+      />
+
+      <div
+        aria-hidden={!open}
+        inert={!open ? true : undefined}
+        style={{ '--ai-panel-width': `${desktopWidth}px` } as React.CSSProperties}
+        className={`fixed inset-y-0 right-0 z-50 w-[92vw] max-w-[420px] h-full xl:relative xl:inset-auto xl:z-auto xl:max-w-none xl:shrink-0 xl:overflow-hidden xl:translate-x-0 motion-reduce:transition-none ${
+          isResizing
+            ? 'transition-none'
+            : 'transition-[transform,width,opacity] duration-300 ease-in-out'
+        } ${
+          open
+            ? 'translate-x-0 opacity-100 pointer-events-auto xl:w-[var(--ai-panel-width)]'
+            : 'translate-x-full opacity-0 pointer-events-none xl:w-0'
+        }`}
+      >
+        <aside className="relative w-full xl:w-[var(--ai-panel-width)] h-full flex flex-col bg-[#f6f8fa] dark:bg-[#161b22] border-l border-slate-200 dark:border-slate-800/90 shadow-2xl xl:shadow-none">
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize AI Co-Writer panel width"
+            aria-valuemin={300}
+            aria-valuemax={680}
+            aria-valuenow={desktopWidth}
+            tabIndex={open ? 0 : -1}
+            onPointerDown={onStartResizeDesktop}
+            onDoubleClick={onResetDesktopWidth}
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 40 : 16;
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                onAdjustDesktopWidth(step);
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                onAdjustDesktopWidth(-step);
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                onResetDesktopWidth();
+              }
+            }}
+            title="Drag to resize · Double-click to reset"
+            className="hidden xl:flex group absolute top-0 bottom-0 left-0 w-2.5 z-30 cursor-col-resize select-none touch-none items-center justify-start focus:outline-none"
+          >
+            <div
+              className={`w-[2px] h-full transition-colors ${
+                isResizing
+                  ? 'bg-[var(--cx-accent)]'
+                  : 'bg-transparent group-hover:bg-[var(--cx-accent)]/60 group-focus-visible:bg-[var(--cx-accent)]'
+              }`}
+            />
+            <div
+              className={`absolute left-0 top-1/2 -translate-y-1/2 w-1 h-8 rounded-full transition-opacity ${
+                isResizing
+                  ? 'bg-[var(--cx-accent)] opacity-100'
+                  : 'bg-[var(--cx-accent)]/70 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+              }`}
+            />
+          </div>
+
+        {/* Header */}
+        <div className="cx-ai-hdr px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#1a73e8] dark:text-blue-400 shrink-0" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                AI Co-Writer
+              </h2>
+            </div>
+            {aiInfo && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                {aiInfo.providerLabel} ·{' '}
+                <span className="font-mono">{effectiveModel || aiInfo.model}</span>
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {messages.length > 0 && activeTab === 'chat' && (
+              <button
+                type="button"
+                onClick={startNewChat}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors min-h-[36px] whitespace-nowrap shrink-0"
+                title="Start a new chat thread (current thread stays saved in History)"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
+              aria-label="Close AI Co-Writer panel"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Mode Tabs: Chat vs History */}
+        <div className="cx-ai-tabs px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-[#0d1117]/40">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
+            <button
+              type="button"
+              onClick={() => setActiveTab('chat')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'chat'
+                  ? 'bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+              <span>Chat</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'history'
+                  ? 'bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span className="tabular-nums">
+                History ({chatSessions.length + inlineEntries.length})
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {activeTab === 'history' ? (
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+            {/* History Sub-Tabs & Search */}
+            <div className="cx-ai-controls px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-200/60 dark:bg-slate-800/70">
+                <button
+                  type="button"
+                  onClick={() => setHistorySubTab('chats')}
+                  className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    historySubTab === 'chats'
+                      ? 'bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Sidebar Chats ({chatSessions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistorySubTab('inline')}
+                  className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    historySubTab === 'inline'
+                      ? 'bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Inline Ask AI ({inlineEntries.length})
+                </button>
+              </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder={
+                    historySubTab === 'chats'
+                      ? 'Filter saved chats…'
+                      : 'Filter inline prompts & outputs…'
+                  }
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+                />
+              </div>
+
+              {currentPage && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={filterCurrentPageOnly}
+                      onChange={(e) => setFilterCurrentPageOnly(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-600 text-[#1a73e8] focus:ring-[#1a73e8]"
+                    />
+                    <span className="truncate max-w-[230px]">
+                      Only for “{currentPage.title}”
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void loadHistory()}
+                    disabled={historyLoading}
+                    className="inline-flex items-center gap-1 text-[#1a73e8] dark:text-blue-400 hover:underline disabled:opacity-50 shrink-0"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${historyLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* History List */}
+            <div className="cx-ai-scroll flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+              {historyError && (
+                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                  {historyError}
+                </div>
+              )}
+
+              {historyLoading && chatSessions.length === 0 && inlineEntries.length === 0 ? (
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 py-6 justify-center">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1a73e8]" />
+                  <span>Loading saved AI history…</span>
+                </div>
+              ) : historySubTab === 'chats' ? (
+                filteredChatSessions.length === 0 ? (
+                  <div className="text-center py-8 px-3 space-y-2.5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {chatSessions.length === 0
+                        ? 'Saved sidebar conversations will appear here automatically after your first reply.'
+                        : 'No saved conversations match your current filter.'}
+                    </p>
+                    {chatSessions.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('chat')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#1a73e8] hover:bg-[#155ec2] text-white transition-colors"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Start a Conversation</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  filteredChatSessions.map((session) => {
+                    const isCurrent = session.id === activeSessionId;
+                    return (
+                      <div
+                        key={session.id}
+                        className={`rounded-xl border transition-colors bg-white dark:bg-[#0d1117] ${
+                          isCurrent
+                            ? 'border-[#1a73e8]/60'
+                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="p-3 flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleResumeChatSession(session)}
+                            className="flex-1 min-w-0 text-left space-y-1"
+                          >
+                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
+                              {session.title}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              <span>
+                                {session.messages.length}{' '}
+                                {session.messages.length === 1 ? 'msg' : 'msgs'}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{formatRelativeTime(session.updatedAt)}</span>
+                              {session.model && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono truncate max-w-[130px]">
+                                    {session.model}
+                                  </span>
+                                </>
+                              )}
+                              {session.pageTitle && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="truncate max-w-[150px]">
+                                    {session.pageTitle}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteChatSession(session.id)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors shrink-0"
+                            title="Delete conversation"
+                            aria-label={`Delete conversation ${session.title}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              ) : filteredInlineEntries.length === 0 ? (
+                <div className="text-center py-8 px-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {inlineEntries.length === 0
+                      ? 'Every inline Ask AI prompt and output is logged here automatically so you can inspect, copy, or re-insert it anytime.'
+                      : 'No inline prompts match your current filter.'}
+                  </p>
+                </div>
+              ) : (
+                filteredInlineEntries.map((entry) => {
+                  const expanded = expandedInlineId === entry.id;
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1117] overflow-hidden"
+                    >
+                      <div className="p-3 flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedInlineId(expanded ? null : entry.id)}
+                          className="flex-1 min-w-0 text-left space-y-1"
+                        >
+                          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
+                            {entry.instruction}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            <span>
+                              {entry.mode === 'cursor' ? 'Insert at cursor' : 'Rewrite'}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatRelativeTime(entry.createdAt)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate max-w-[140px]">{entry.pageTitle}</span>
+                            {entry.model && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono truncate max-w-[120px]">
+                                  {entry.model}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedInlineId(expanded ? null : entry.id)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                            aria-label={expanded ? 'Collapse output' : 'Expand output'}
+                          >
+                            {expanded ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteInlineEntry(entry.id)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                            title="Delete entry"
+                            aria-label="Delete inline history entry"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {expanded && (
+                        <div className="px-3 pb-3 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                          {entry.selectedText && (
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                Original Selection
+                              </div>
+                              <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#161b22] rounded-lg p-2 max-h-28 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                                {entry.selectedText}
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              AI Output
+                            </div>
+                            <div className="text-xs text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-[#161b22] rounded-lg p-2.5 max-h-48 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                              {entry.rewrittenMarkdown}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyText(entry.id, entry.rewrittenMarkdown)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                            >
+                              {copiedHistoryId === entry.id ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                            {currentPage && (
+                              <button
+                                type="button"
+                                onClick={() => handleInsertInlineHistory(entry)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md bg-[#1a73e8] hover:bg-[#155ec2] text-white transition-colors whitespace-nowrap shrink-0"
+                              >
+                                {insertedHistoryId === entry.id ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>Inserted</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ArrowDownToLine className="w-3 h-3" />
+                                    <span>Insert into Page</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                            {entry.pageId &&
+                              entry.pageId !== currentPage?.id &&
+                              allPages.some((p) => p.id === entry.pageId) && (
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigatePage(entry.pageId!)}
+                                  className="text-[11px] font-medium text-[#1a73e8] dark:text-blue-400 hover:underline px-1.5 py-1 whitespace-nowrap shrink-0"
+                                >
+                                  Open page
+                                </button>
+                              )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        ) : (
+        <>
+        {/* Model Selector & Context Controls */}
+        <div className="cx-ai-controls px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
+          {availableModels.length > 0 && (
+            <div className="pb-2.5 border-b border-slate-200/80 dark:border-slate-800/80 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="ai-cowriter-model-select"
+                  className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 shrink-0"
+                >
+                  <Cpu className="w-3.5 h-3.5 text-[#1a73e8] dark:text-blue-400 shrink-0" />
+                  <span>Model</span>
+                </label>
+                <select
+                  id="ai-cowriter-model-select"
+                  value={validSelectedModel || ''}
+                  onChange={(e) => onChangeModel(e.target.value ? e.target.value : null)}
+                  className="min-w-0 max-w-[235px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+                >
+                  <option value="">Server Default ({defaultModelDisplay})</option>
+                  {availableModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {activeModelOption?.description && (
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug">
+                  {validSelectedModel
+                    ? `${activeModelOption.description} · Saved in this browser`
+                    : `${activeModelOption.description} · Using server default`}
+                </p>
+              )}
+            </div>
+          )}
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <BookMarked className="w-3.5 h-3.5 text-[#1a73e8] dark:text-blue-400 shrink-0" />
+                <span>Use Entire Wiki as Context</span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                {useFullWikiContext
+                  ? `Sends compact summaries of all ${allPages.length} pages first to save tokens`
+                  : `Scoped to "${currentPage?.title || 'current page'}" only`}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={useFullWikiContext}
+              onClick={() => onToggleFullWikiContext(!useFullWikiContext)}
+              className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a73e8] ${
+                useFullWikiContext ? 'bg-[#1a73e8]' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                  useFullWikiContext ? 'translate-x-5.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </label>
+
+          {useFullWikiContext && (
+            <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2">
+              {/* Ask-First vs Auto-Fetch Toggle */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <BookOpenCheck className="w-3.5 h-3.5 text-[#1a73e8] dark:text-blue-400 shrink-0" />
+                    <span>When AI Needs Full Pages</span>
+                  </div>
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                    {lookupMode === 'ask-first'
+                      ? 'Ask before sending full text of requested pages'
+                      : 'Automatically fetch requested full pages'}
+                  </p>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Full page lookup mode"
+                  className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#161b22] p-0.5 shrink-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onChangeLookupMode('ask-first')}
+                    className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                      lookupMode === 'ask-first'
+                        ? 'bg-white dark:bg-[#0d1117] text-[#1a73e8] dark:text-blue-400 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Ask First
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeLookupMode('auto')}
+                    className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                      lookupMode === 'auto'
+                        ? 'bg-white dark:bg-[#0d1117] text-[#1a73e8] dark:text-blue-400 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Auto
+                  </button>
+                </div>
+              </div>
+
+              {/* Lore Summary Index Status + Optional AI Enhancement */}
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="truncate">
+                  Index:{' '}
+                  <strong className="font-medium text-slate-700 dark:text-slate-300">
+                    {indexStatus
+                      ? `${indexStatus.aiSummarizedPages} AI · ${indexStatus.localSummarizedPages} auto-local`
+                      : `${allPages.length} local summaries`}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  disabled={indexingBusy}
+                  onClick={() => void handleRefreshAiSummaries()}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1a73e8] dark:text-blue-400 hover:underline disabled:opacity-50 shrink-0"
+                  title="Ask your AI provider to write concise canon summaries for pages not yet AI-indexed"
+                >
+                  <RefreshCw className={`w-3 h-3 ${indexingBusy ? 'animate-spin' : ''}`} />
+                  <span>
+                    {indexingBusy
+                      ? 'Indexing…'
+                      : indexStatus && indexStatus.staleAiPages > 0
+                        ? `AI-Summarize (${indexStatus.staleAiPages})`
+                        : 'Refresh AI Index'}
+                  </span>
+                </button>
+              </div>
+              {indexNotice && (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400">{indexNotice}</p>
+              )}
+            </div>
+          )}
+
+          {/* Pinned Reference / Style Guide Pages */}
+          <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-1.5">
+            <ContextPagesSelector
+              allPages={allPages}
+              currentPageId={currentPage?.id}
+              selectedPageIds={pinnedContextPageIds}
+              onChangeSelectedIds={onChangePinnedContextPageIds}
+              disabled={loading}
+              compact
+            />
+          </div>
+        </div>
+
+        {/* Chat Transcript */}
+        <div className="cx-ai-scroll flex-1 overflow-y-auto px-4 py-4 space-y-4">
+          {messages.length === 0 ? (
+            <div className="space-y-4 pt-2">
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Ask your AI co-writer to check continuity, draft styled lore tables, or build new
+                wiki pages. It reads your compact <strong>summarized lore index</strong> first and
+                asks for full page text only when deeper detail is needed.
+              </p>
+              <div className="space-y-2">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Try asking
+                </div>
+                {STARTER_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => void handleSend(prompt)}
+                    className="w-full text-left p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1117] hover:border-[#1a73e8]/60 text-xs text-slate-700 dark:text-slate-300 leading-relaxed transition-colors"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map((msg) => {
+              const isUser = msg.role === 'user';
+
+              // Interactive Ask-First Lookup Approval Card
+              if (!isUser && msg.pendingLookup) {
+                const checkedIds = selectedLookupIds[msg.id] || [];
+                const totalSelectedChars = msg.pendingLookup.pages
+                  .filter((p) => checkedIds.includes(p.id))
+                  .reduce((sum, p) => sum + p.charCount, 0);
+
+                return (
+                  <div
+                    key={msg.id}
+                    className="rounded-xl p-3.5 text-xs bg-white dark:bg-[#0d1117] border border-[#1a73e8]/50 shadow-xs space-y-3"
+                  >
+                    <div className="flex items-start gap-2">
+                      <BookOpenCheck className="w-4 h-4 text-[#1a73e8] dark:text-blue-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 space-y-1">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          AI requested full text for {msg.pendingLookup.pages.length}{' '}
+                          {msg.pendingLookup.pages.length === 1 ? 'page' : 'pages'}
+                        </div>
+                        <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {msg.pendingLookup.reason}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {msg.pendingLookup.pages.map((reqPage) => {
+                        const checked = checkedIds.includes(reqPage.id);
+                        return (
+                          <div
+                            key={reqPage.id}
+                            className={`flex items-start gap-2.5 p-2 rounded-lg border transition-colors ${
+                              checked
+                                ? 'border-[#1a73e8]/40 bg-blue-50/50 dark:bg-blue-950/20'
+                                : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#161b22]/60 opacity-75'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={loading}
+                              onChange={() => toggleLookupPage(msg.id, reqPage.id)}
+                              className="mt-0.5 rounded border-slate-300 text-[#1a73e8] focus:ring-[#1a73e8]"
+                              aria-label={`Include full text of ${reqPage.title}`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigatePage(reqPage.id)}
+                                  className="font-medium text-slate-900 dark:text-slate-100 hover:text-[#1a73e8] dark:hover:text-blue-400 truncate text-left"
+                                >
+                                  {reqPage.icon ? `${reqPage.icon} ` : ''}
+                                  {reqPage.title}
+                                </button>
+                                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+                                  {formatCharEstimate(reqPage.charCount)}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5 leading-snug">
+                                {reqPage.summary}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-col gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={loading || checkedIds.length === 0}
+                        onClick={() => void handleResolveLookup(msg, 'send-selected')}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] disabled:opacity-45 rounded-lg transition-colors min-h-[38px]"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>
+                          Send {checkedIds.length}{' '}
+                          {checkedIds.length === 1 ? 'Page' : 'Pages'} (
+                          {formatCharEstimate(totalSelectedChars)}) &amp; Answer
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handleResolveLookup(msg, 'summaries-only')}
+                        className="w-full inline-flex items-center justify-center px-3 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors min-h-[34px]"
+                      >
+                        Answer Using Summaries Only
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
+
+              const renderedHtml = isUser
+                ? ''
+                : markdownToRichHtml(msg.content, allPages, detectRequestedHeaderColor(msg.content));
+
+              return (
+                <div
+                  key={msg.id}
+                  className={`rounded-xl p-3.5 text-xs leading-relaxed ${
+                    isUser
+                      ? 'bg-[#1a73e8] text-white ml-6'
+                      : 'bg-white dark:bg-[#0d1117] border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  {isUser ? (
+                    <div className="whitespace-pre-wrap">{msg.content}</div>
+                  ) : (
+                    <>
+                      <div
+                        className="codexia-ai-prose overflow-x-auto"
+                        dangerouslySetInnerHTML={{ __html: renderedHtml }}
+                      />
+
+                      {/* Full Pages Read / Context Summary */}
+                      {msg.matchedSources && msg.matchedSources.length > 0 && (
+                        <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-500 dark:text-slate-400 space-y-1">
+                          <div>
+                            <span className="font-medium text-slate-600 dark:text-slate-300">
+                              {msg.autoFetchedCount
+                                ? `Auto-fetched ${msg.autoFetchedCount} full ${msg.autoFetchedCount === 1 ? 'page' : 'pages'} · `
+                                : ''}
+                              Full text used ({msg.matchedSources.length} of{' '}
+                              {msg.totalPagesInWiki || allPages.length}):{' '}
+                            </span>
+                            {msg.matchedSources.map((src, idx) => (
+                              <React.Fragment key={src.id}>
+                                {idx > 0 && <span aria-hidden="true"> · </span>}
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigatePage(src.id)}
+                                  className="text-[#1a73e8] dark:text-blue-400 hover:underline"
+                                >
+                                  {src.title}
+                                </button>
+                              </React.Fragment>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Direct Page Actions */}
+                      <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleInsertMessage(msg)}
+                          disabled={!currentPage}
+                          title="Insert into the current page at your cursor position"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-[#1a73e8] text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-40 min-h-[34px]"
+                        >
+                          {insertedId === msg.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Inserted at Cursor</span>
+                            </>
+                          ) : (
+                            <>
+                              <ArrowDownToLine className="w-3.5 h-3.5" />
+                              <span>Insert at Cursor</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreatingForMsgId(null);
+                            setConfirmReplaceMsgId((curr) => (curr === msg.id ? null : msg.id));
+                          }}
+                          disabled={!currentPage}
+                          title="Replace the entire current page with this response (saves a revision backup first)"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-amber-500 text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-40 min-h-[34px]"
+                        >
+                          {replacedId === msg.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Replaced Page</span>
+                            </>
+                          ) : (
+                            <>
+                              <FileCheck2 className="w-3.5 h-3.5" />
+                              <span>Replace Current Page</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => openCreatePageForm(msg)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1a73e8]/10 dark:bg-[#1a73e8]/20 hover:bg-[#1a73e8]/20 text-[#1a73e8] dark:text-blue-400 text-[11px] font-semibold transition-colors min-h-[34px]"
+                        >
+                          <FilePlus2 className="w-3.5 h-3.5" />
+                          <span>Create as New Wiki Page</span>
+                        </button>
+                      </div>
+
+                      {confirmReplaceMsgId === msg.id && currentPage && (
+                        <div className="mt-3 p-3 rounded-lg border border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/25 space-y-2.5">
+                          <p className="text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed">
+                            Replace all content in{' '}
+                            <strong className="font-semibold">“{currentPage.title}”</strong> with
+                            this response? A revision backup will be saved in History automatically
+                            first.
+                          </p>
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmReplaceMsgId(null)}
+                              className="px-3 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-md"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmReplacePage(msg)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-md"
+                            >
+                              <FileCheck2 className="w-3.5 h-3.5" />
+                              <span>Replace Page</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {creatingForMsgId === msg.id && (
+                        <div className="mt-3 p-3 rounded-lg border border-[#1a73e8]/40 bg-slate-50 dark:bg-[#161b22] space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                              Save as New Wiki Page
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setCreatingForMsgId(null)}
+                              className="text-slate-400 hover:text-slate-600"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={newPageIcon}
+                              onChange={(e) => setNewPageIcon(e.target.value.slice(0, 4))}
+                              className="w-12 text-center py-1.5 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0d1117]"
+                              aria-label="Page emoji icon"
+                            />
+                            <input
+                              type="text"
+                              value={newPageTitle}
+                              onChange={(e) => setNewPageTitle(e.target.value)}
+                              placeholder="Page title"
+                              className="flex-1 px-2.5 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0d1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              Parent Folder / Collection
+                            </label>
+                            <select
+                              value={newPageParentId}
+                              onChange={(e) => setNewPageParentId(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0d1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+                            >
+                              <option value="">Top Level (Root)</option>
+                              {allPages.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.icon} {getPagePathString(p.id, allPages)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="flex justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setCreatingForMsgId(null)}
+                              className="px-3 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-md"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={creatingBusy || !newPageTitle.trim()}
+                              onClick={() => void confirmCreateNewPage(msg)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] disabled:opacity-50 rounded-md"
+                            >
+                              {creatingBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>Save Page</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })
+          )}
+
+          {loading && (
+            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 px-1">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1a73e8]" />
+              <span>{loadingStage}</span>
+            </div>
+          )}
+
+          {error && (
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+              {error}
+            </div>
+          )}
+
+          <div ref={scrollEndRef} />
+        </div>
+
+        {/* Composer */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleSend();
+          }}
+          className="cx-ai-composer p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1117]"
+        >
+          <div className="flex items-end gap-2">
+            <textarea
+              rows={2}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
+              placeholder="Brainstorm lore, draft a table, or check continuity…"
+              className="flex-1 resize-none px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+            />
+            <button
+              type="submit"
+              disabled={loading || !input.trim()}
+              className="p-2.5 rounded-xl bg-[#1a73e8] hover:bg-[#155ec2] disabled:opacity-45 text-white transition-colors min-h-[42px] min-w-[42px] flex items-center justify-center shrink-0"
+              aria-label="Send message to AI Co-Writer"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </div>
+        </form>
+        </>
+        )}
+        </aside>
+      </div>
+    </>
+  );
+};

@@ -1,0 +1,981 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Fraunces", Georgia, Cambria, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ============================================================================
+   CODEXIA EDITORIAL THEME PALETTES (6 themes: 3 light-family, 3 dark-family)
+   ============================================================================ */
+html[data-theme="light"] {
+  --cx-bg: #ffffff;
+  --cx-sidebar: #f6f8fa;
+  --cx-surface: #f8fafc;
+  --cx-border: #e2e8f0;
+  --cx-text: #1e293b;
+  --cx-heading: #0f172a;
+  --cx-muted: #64748b;
+  --cx-accent: #1a73e8;
+  --cx-accent-hover: #155ec2;
+  --cx-accent-text: #ffffff;
+  --cx-link: #1a73e8;
+  --cx-link-underline: rgba(26, 115, 232, 0.38);
+  --cx-link-hover-bg: rgba(26, 115, 232, 0.1);
+  --cx-callout-bg: #f8fafc;
+  --cx-callout-border: #cbd5e1;
+  --cx-callout-text: #334155;
+  --cx-code-bg: #f1f5f9;
+  --cx-code-text: #0f172a;
+  --cx-table-border: #cbd5e1;
+  --cx-table-stripe: rgba(248, 250, 252, 0.65);
+}
+
+html[data-theme="parchment"] {
+  --cx-bg: #faf6ee;
+  --cx-sidebar: #f1eadc;
+  --cx-surface: #f5efe2;
+  --cx-border: #dfd4be;
+  --cx-text: #342b21;
+  --cx-heading: #1f160d;
+  --cx-muted: #786957;
+  --cx-accent: #b45309;
+  --cx-accent-hover: #92400e;
+  --cx-accent-text: #ffffff;
+  --cx-link: #b45309;
+  --cx-link-underline: rgba(180, 83, 9, 0.4);
+  --cx-link-hover-bg: rgba(180, 83, 9, 0.11);
+  --cx-callout-bg: #f3ebdc;
+  --cx-callout-border: #d6c7ab;
+  --cx-callout-text: #443728;
+  --cx-code-bg: #ede4d3;
+  --cx-code-text: #2a2117;
+  --cx-table-border: #d6c7ab;
+  --cx-table-stripe: rgba(241, 234, 220, 0.55);
+}
+
+html[data-theme="sage"] {
+  --cx-bg: #f4f7f4;
+  --cx-sidebar: #e7efe8;
+  --cx-surface: #ecf2ed;
+  --cx-border: #cfe0d2;
+  --cx-text: #1f3327;
+  --cx-heading: #0e1f15;
+  --cx-muted: #526e5c;
+  --cx-accent: #15803d;
+  --cx-accent-hover: #166534;
+  --cx-accent-text: #ffffff;
+  --cx-link: #15803d;
+  --cx-link-underline: rgba(21, 128, 61, 0.38);
+  --cx-link-hover-bg: rgba(21, 128, 61, 0.11);
+  --cx-callout-bg: #eaf1eb;
+  --cx-callout-border: #bdd4c1;
+  --cx-callout-text: #253d2e;
+  --cx-code-bg: #e1ece3;
+  --cx-code-text: #14261c;
+  --cx-table-border: #c1d6c5;
+  --cx-table-stripe: rgba(231, 239, 232, 0.58);
+}
+
+:root,
+html[data-theme="dark"],
+.dark {
+  --cx-bg: #0d1117;
+  --cx-sidebar: #161b22;
+  --cx-surface: #161b22;
+  --cx-border: #2b323d;
+  --cx-text: #d8e1ec;
+  --cx-heading: #ffffff;
+  --cx-muted: #9aa7b8;
+  --cx-accent: #2f81f7;
+  --cx-accent-hover: #1f6feb;
+  --cx-accent-text: #ffffff;
+  --cx-link: #79c0ff;
+  --cx-link-underline: rgba(121, 192, 255, 0.48);
+  --cx-link-hover-bg: rgba(121, 192, 255, 0.15);
+  --cx-callout-bg: #161b22;
+  --cx-callout-border: #363e4a;
+  --cx-callout-text: #d0d9e6;
+  --cx-code-bg: #212836;
+  --cx-code-text: #f8fafc;
+  --cx-table-border: #363e4a;
+  --cx-table-stripe: rgba(22, 27, 34, 0.55);
+}
+
+html[data-theme="midnight"] {
+  --cx-bg: #0b1020;
+  --cx-sidebar: #111830;
+  --cx-surface: #141d3a;
+  --cx-border: #2a3766;
+  --cx-text: #d5def2;
+  --cx-heading: #f0f4ff;
+  --cx-muted: #9fb0da;
+  --cx-accent: #6366f1;
+  --cx-accent-hover: #4f46e5;
+  --cx-accent-text: #ffffff;
+  --cx-link: #c7d2fe;
+  --cx-link-underline: rgba(199, 210, 254, 0.48);
+  --cx-link-hover-bg: rgba(129, 140, 248, 0.18);
+  --cx-callout-bg: #141d3a;
+  --cx-callout-border: #33437a;
+  --cx-callout-text: #d5def2;
+  --cx-code-bg: #1d2850;
+  --cx-code-text: #f0f4ff;
+  --cx-table-border: #33437a;
+  --cx-table-stripe: rgba(20, 29, 58, 0.6);
+}
+
+html[data-theme="tavern"] {
+  --cx-bg: #181412;
+  --cx-sidebar: #221c19;
+  --cx-surface: #26201c;
+  --cx-border: #443730;
+  --cx-text: #e6dccf;
+  --cx-heading: #fff6e0;
+  --cx-muted: #bba998;
+  --cx-accent: #d97706;
+  --cx-accent-hover: #b45309;
+  --cx-accent-text: #ffffff;
+  --cx-link: #fcd34d;
+  --cx-link-underline: rgba(252, 211, 77, 0.48);
+  --cx-link-hover-bg: rgba(251, 191, 36, 0.16);
+  --cx-callout-bg: #26201c;
+  --cx-callout-border: #4f4037;
+  --cx-callout-text: #e2d7c8;
+  --cx-code-bg: #322924;
+  --cx-code-text: #fff6e0;
+  --cx-table-border: #4f4037;
+  --cx-table-stripe: rgba(38, 32, 28, 0.65);
+}
+
+/* Theme-aware structural surfaces */
+.cx-canvas {
+  background-color: var(--cx-bg);
+  color: var(--cx-text);
+}
+
+.cx-sidebar {
+  background-color: var(--cx-sidebar);
+  border-color: var(--cx-border);
+  color: var(--cx-text);
+}
+
+.cx-header {
+  background-color: var(--cx-bg);
+  border-color: var(--cx-border);
+}
+
+.cx-surface {
+  background-color: var(--cx-surface);
+  border-color: var(--cx-border);
+}
+
+.cx-border {
+  border-color: var(--cx-border);
+}
+
+.cx-heading {
+  color: var(--cx-heading);
+}
+
+.cx-muted {
+  color: var(--cx-muted);
+}
+
+.cx-accent-btn {
+  background-color: var(--cx-accent);
+  color: var(--cx-accent-text, #ffffff);
+}
+
+.cx-accent-btn:hover:not(:disabled) {
+  background-color: var(--cx-accent-hover);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: var(--cx-bg);
+    color: var(--cx-text);
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+
+  /* Subtle, slim, theme-aware scrollbars that blend into dark and light surfaces */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--cx-muted) 22%, transparent) transparent;
+  }
+
+  *:hover,
+  *:focus-within {
+    scrollbar-color: color-mix(in srgb, var(--cx-muted) 36%, transparent) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: color-mix(in srgb, var(--cx-muted) 18%, transparent);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    transition: background-color 180ms ease;
+  }
+
+  *:hover::-webkit-scrollbar-thumb,
+  *:focus-within::-webkit-scrollbar-thumb {
+    background-color: color-mix(in srgb, var(--cx-muted) 32%, transparent);
+  }
+
+  *::-webkit-scrollbar-thumb:hover,
+  *::-webkit-scrollbar-thumb:active {
+    background-color: color-mix(in srgb, var(--cx-muted) 54%, transparent);
+  }
+}
+
+/* Decoupled Document Page Sheet (unaffected by app UI theme) */
+.codexia-page-sheet {
+  background-color: var(--page-bg, #ffffff);
+  border-color: var(--page-border, #e2e8f0);
+  color: var(--page-normal-color, #1e293b);
+}
+
+.codexia-page-title {
+  font-family: var(--page-h1-font, var(--font-display));
+  color: var(--page-h1-color, #0f172a);
+}
+
+.codexia-page-title::placeholder {
+  color: var(--page-muted, #94a3b8);
+  opacity: 0.6;
+}
+
+.codexia-page-meta {
+  color: var(--page-muted, #64748b);
+}
+
+/* Editorial TipTap / ProseMirror Canvas (styled by Page Style Set, independent of UI theme) */
+.codexia-editor .ProseMirror {
+  outline: none;
+  min-height: 52vh;
+  font-family: var(--page-normal-font, var(--font-sans));
+  font-size: var(--page-normal-size, 16px);
+  font-weight: var(--page-normal-weight, 400);
+  font-style: var(--page-normal-style, normal);
+  line-height: var(--page-line-height, 1.72);
+  color: var(--page-normal-color, #1e293b);
+}
+
+.codexia-editor .ProseMirror > * + * {
+  margin-top: var(--page-paragraph-spacing, 14px);
+}
+
+.codexia-editor .ProseMirror > [data-para-spacing] + * {
+  margin-top: 0;
+}
+
+.codexia-editor .ProseMirror h1 {
+  font-family: var(--page-h1-font, var(--font-display));
+  font-size: var(--page-h1-size, 30px);
+  font-weight: var(--page-h1-weight, 600);
+  font-style: var(--page-h1-style, normal);
+  text-transform: var(--page-h1-transform, none);
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  margin-top: 1.75rem;
+  margin-bottom: 0.5rem;
+  color: var(--page-h1-color, #0f172a);
+}
+
+.codexia-editor .ProseMirror h2 {
+  font-family: var(--page-h2-font, var(--font-display));
+  font-size: var(--page-h2-size, 22px);
+  font-weight: var(--page-h2-weight, 600);
+  font-style: var(--page-h2-style, normal);
+  text-transform: var(--page-h2-transform, none);
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  margin-top: 1.6rem;
+  margin-bottom: 0.45rem;
+  color: var(--page-h2-color, #0f172a);
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--page-border, #e2e8f0);
+}
+
+.codexia-editor .ProseMirror h3 {
+  font-family: var(--page-h3-font, var(--font-sans));
+  font-size: var(--page-h3-size, 18px);
+  font-weight: var(--page-h3-weight, 600);
+  font-style: var(--page-h3-style, normal);
+  text-transform: var(--page-h3-transform, none);
+  line-height: 1.4;
+  margin-top: 1.25rem;
+  margin-bottom: 0.3rem;
+  color: var(--page-h3-color, #0f172a);
+}
+
+.codexia-editor .ProseMirror h4 {
+  font-family: var(--page-h4-font, var(--font-sans));
+  font-size: var(--page-h4-size, 14px);
+  font-weight: var(--page-h4-weight, 700);
+  font-style: var(--page-h4-style, normal);
+  text-transform: var(--page-h4-transform, uppercase);
+  line-height: 1.4;
+  letter-spacing: 0.03em;
+  margin-top: 1.1rem;
+  margin-bottom: 0.25rem;
+  color: var(--page-h4-color, #334155);
+}
+
+.codexia-editor .ProseMirror strong {
+  color: inherit;
+  font-weight: 700;
+}
+
+.codexia-editor .ProseMirror sub,
+.codexia-editor .ProseMirror sup {
+  font-size: 0.74em;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.codexia-editor .ProseMirror sup {
+  top: -0.45em;
+}
+
+.codexia-editor .ProseMirror sub {
+  bottom: -0.22em;
+}
+
+.codexia-editor .ProseMirror mark {
+  border-radius: 0.22rem;
+  padding: 0.05em 0.16em;
+  color: inherit;
+}
+
+.codexia-editor .ProseMirror ul {
+  list-style-type: disc;
+  padding-left: 1.45rem;
+}
+
+.codexia-editor .ProseMirror ol {
+  list-style-type: decimal;
+  padding-left: 1.45rem;
+}
+
+.codexia-editor .ProseMirror li {
+  margin-top: 0.25rem;
+}
+
+.codexia-editor .ProseMirror hr {
+  border: none;
+  border-top: 1px solid var(--page-border, #e2e8f0);
+  margin: 1.75rem 0;
+}
+
+/* Callout Box & Quote (styled by Page Style Set) */
+.codexia-editor .ProseMirror blockquote,
+.codexia-editor .ProseMirror div[data-callout] {
+  border: 1px solid var(--page-callout-border, #cbd5e1);
+  background-color: var(--page-callout-bg, #f8fafc);
+  border-radius: 0.625rem;
+  padding: 0.9rem 1.15rem;
+  margin: 1.15rem 0;
+  font-family: var(--page-quote-font, Georgia, serif);
+  font-size: var(--page-quote-size, 15px);
+  font-weight: var(--page-quote-weight, 400);
+  font-style: var(--page-quote-style, italic);
+  text-transform: var(--page-quote-transform, none);
+  color: var(--page-quote-color, #334155);
+}
+
+.codexia-editor .ProseMirror code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background-color: var(--page-code-bg, #f1f5f9);
+  color: var(--page-normal-color, #1e293b);
+  padding: 0.14rem 0.35rem;
+  border-radius: 0.3rem;
+}
+
+.codexia-editor .ProseMirror pre {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  background-color: #0f172a;
+  color: #e2e8f0;
+  padding: 1rem 1.15rem;
+  border-radius: 0.625rem;
+  overflow-x: auto;
+}
+
+.codexia-editor .ProseMirror pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+/* Placeholder styling */
+.codexia-editor .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--page-muted, #64748b);
+  opacity: 0.65;
+  pointer-events: none;
+  height: 0;
+}
+
+.codexia-editor.codexia-editor-readonly .ProseMirror p.is-editor-empty:first-child::before {
+  display: none;
+}
+
+/* Internal Wiki Links */
+.codexia-editor .ProseMirror span[data-wiki-link],
+.codexia-editor .ProseMirror a[data-wiki-link] {
+  color: var(--page-link, #1a73e8);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  border-radius: 0.25rem;
+  padding: 0.05rem 0.2rem;
+  transition: background-color 150ms ease;
+}
+
+.codexia-editor .ProseMirror span[data-wiki-link]:hover,
+.codexia-editor .ProseMirror a[data-wiki-link]:hover {
+  background-color: rgba(26, 115, 232, 0.12);
+}
+
+/* Rich Tables */
+.codexia-editor .ProseMirror .tableWrapper {
+  overflow-x: auto;
+  margin: 1.25rem 0;
+  border-radius: 0.625rem;
+  border: 1px solid var(--page-border, #cbd5e1);
+}
+
+.codexia-editor .ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0;
+  table-layout: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.codexia-editor .ProseMirror th,
+.codexia-editor .ProseMirror td {
+  border: 1px solid var(--page-border, #cbd5e1);
+  padding: 0.65rem 0.85rem;
+  vertical-align: top;
+  min-width: 100px;
+  position: relative;
+}
+
+.codexia-editor .ProseMirror th {
+  font-weight: 700;
+  text-align: left;
+  background-color: #1a73e8;
+  color: #ffffff;
+}
+
+.codexia-editor .ProseMirror th[data-header-bg="clear"] {
+  background-color: transparent !important;
+  color: var(--page-h1-color, #0f172a) !important;
+}
+
+.codexia-editor .ProseMirror tr:nth-child(even) td {
+  background-color: var(--page-table-stripe, rgba(15, 23, 42, 0.025));
+}
+
+.codexia-editor .ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--cx-link-hover-bg);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.codexia-editor .ProseMirror .column-resize-handle {
+  position: absolute;
+  right: -2px;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background-color: var(--cx-accent);
+  pointer-events: none;
+}
+
+/* AI markdown preview rendering */
+.codexia-ai-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75rem 0;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.codexia-ai-prose th {
+  background-color: var(--cx-accent);
+  color: var(--cx-accent-text, #ffffff);
+  font-weight: 600;
+  text-align: left;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--cx-accent-hover);
+}
+
+.codexia-ai-prose td {
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--cx-table-border);
+}
+
+.codexia-ai-prose h1,
+.codexia-ai-prose h2,
+.codexia-ai-prose h3 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  margin-top: 0.9rem;
+  margin-bottom: 0.35rem;
+  color: var(--cx-heading);
+}
+
+.codexia-ai-prose strong {
+  color: var(--cx-heading);
+}
+
+.codexia-ai-prose ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+  margin: 0.45rem 0;
+}
+
+.codexia-ai-prose ol {
+  list-style: decimal;
+  padding-left: 1.25rem;
+  margin: 0.45rem 0;
+}
+
+.codexia-ai-prose p + p {
+  margin-top: 0.55rem;
+}
+
+.codexia-ai-prose blockquote {
+  border: 1px solid var(--cx-callout-border);
+  background-color: var(--cx-callout-bg);
+  border-radius: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  margin: 0.65rem 0;
+}
+
+.codexia-ai-prose figure[data-media-block] {
+  margin: 0.9rem auto;
+  max-width: 100%;
+}
+
+.codexia-ai-prose figure[data-media-block][data-media-width="25%"] {
+  width: 25%;
+}
+
+.codexia-ai-prose figure[data-media-block][data-media-width="50%"] {
+  width: 50%;
+}
+
+.codexia-ai-prose figure[data-media-block][data-media-width="75%"] {
+  width: 75%;
+}
+
+.codexia-ai-prose figure[data-media-block][data-media-align="left"] {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+.codexia-ai-prose figure[data-media-block][data-media-align="right"] {
+  margin-left: auto;
+  margin-right: 0;
+}
+
+.codexia-ai-prose figure[data-media-block] img,
+.codexia-ai-prose figure[data-media-block] video {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0.625rem;
+  border: 1px solid var(--cx-border);
+}
+
+.codexia-ai-prose figure[data-media-block] iframe {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  border-radius: 0.625rem;
+}
+
+.codexia-ai-prose figure[data-media-block] figcaption {
+  margin-top: 0.35rem;
+  font-size: 0.75rem;
+  text-align: center;
+  color: var(--cx-muted);
+}
+
+.codexia-editor .ProseMirror .cx-media-wrapper {
+  user-select: none;
+}
+
+/* Live Collaborative Remote Cursors */
+.codexia-editor .ProseMirror .collaboration-cursor__caret {
+  border-left: 2px solid #1a73e8;
+  border-right: 1px solid transparent;
+  margin-left: -1px;
+  margin-right: -1px;
+  pointer-events: none;
+  position: relative;
+  word-break: normal;
+}
+
+.codexia-editor .ProseMirror .collaboration-cursor__label {
+  border-radius: 4px 4px 4px 0;
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 600;
+  left: -2px;
+  line-height: 1.15;
+  padding: 2px 6px;
+  position: absolute;
+  top: -1.45em;
+  user-select: none;
+  white-space: nowrap;
+  z-index: 15;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
+}
+
+/* ============================================================================
+   UI COMPACTNESS / DENSITY MODES (comfortable | cozy | compact)
+   ============================================================================ */
+html[data-density="cozy"] {
+  --cx-tree-indent: 12px;
+}
+
+html[data-density="compact"] {
+  --cx-tree-indent: 9px;
+}
+
+/* --- Cozy Density --- */
+html[data-density="cozy"] .cx-app-header {
+  height: 2.85rem;
+  padding-left: 0.875rem;
+  padding-right: 0.875rem;
+  gap: 0.5rem;
+}
+
+html[data-density="cozy"] .cx-header-btn {
+  min-height: 32px;
+  padding: 0.3125rem 0.625rem;
+}
+
+html[data-density="cozy"] .cx-header-icon-btn {
+  min-height: 32px;
+  min-width: 32px;
+  padding: 0.3125rem;
+}
+
+html[data-density="cozy"] .cx-main-scroll {
+  padding-top: 1.125rem;
+  padding-bottom: 1.125rem;
+}
+
+@media (min-width: 640px) {
+  html[data-density="cozy"] .cx-main-scroll {
+    padding-left: 1.25rem;
+    padding-right: 1.25rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  html[data-density="cozy"] .cx-main-scroll {
+    padding-left: 1.75rem;
+    padding-right: 1.75rem;
+  }
+}
+
+html[data-density="cozy"] .codexia-page-sheet {
+  padding-left: 1.35rem;
+  padding-right: 1.35rem;
+  padding-top: 1.25rem;
+  padding-bottom: 2rem;
+}
+
+@media (min-width: 640px) {
+  html[data-density="cozy"] .codexia-page-sheet {
+    padding-left: 1.75rem;
+    padding-right: 1.75rem;
+    padding-top: 1.5rem;
+  }
+}
+
+html[data-density="cozy"] .cx-page-header {
+  margin-bottom: 1rem;
+}
+
+html[data-density="cozy"] .cx-page-icon-box {
+  width: 2.625rem;
+  height: 2.625rem;
+  font-size: 1.35rem;
+}
+
+html[data-density="cozy"] .cx-sidebar-hdr {
+  padding: 0.625rem 0.75rem;
+}
+
+html[data-density="cozy"] .cx-sidebar-search {
+  padding: 0.5rem 0.625rem 0.375rem;
+}
+
+html[data-density="cozy"] .cx-sidebar-search-input {
+  padding-top: 0.375rem;
+  padding-bottom: 0.375rem;
+}
+
+html[data-density="cozy"] .cx-sidebar-list {
+  padding: 0.25rem 0.375rem;
+}
+
+html[data-density="cozy"] .cx-tree-row {
+  min-height: 30px;
+  padding-top: 0.2rem;
+  padding-bottom: 0.2rem;
+  border-radius: 0.45rem;
+}
+
+html[data-density="cozy"] .cx-tree-row-title {
+  font-size: 13px;
+}
+
+html[data-density="cozy"] .cx-sidebar-footer {
+  padding: 0.5rem;
+}
+
+html[data-density="cozy"] .cx-sidebar-footer-btn {
+  min-height: 32px;
+  padding-top: 0.3125rem;
+  padding-bottom: 0.3125rem;
+}
+
+html[data-density="cozy"] .cx-editor-ribbon {
+  padding: 0.375rem 0.625rem;
+  margin-bottom: 1rem;
+  gap: 0.25rem;
+}
+
+html[data-density="cozy"] .cx-ribbon-btn {
+  min-height: 26px;
+  min-width: 26px;
+}
+
+html[data-density="cozy"] .cx-backlinks-section {
+  margin-top: 2.25rem;
+  padding-top: 1rem;
+}
+
+html[data-density="cozy"] .cx-ai-hdr {
+  padding: 0.625rem 0.75rem;
+}
+
+html[data-density="cozy"] .cx-ai-tabs {
+  padding: 0.375rem 0.75rem;
+}
+
+html[data-density="cozy"] .cx-ai-controls {
+  padding: 0.625rem 0.75rem;
+}
+
+html[data-density="cozy"] .cx-ai-scroll {
+  padding: 0.75rem;
+}
+
+html[data-density="cozy"] .cx-ai-scroll > * + * {
+  margin-top: 0.75rem;
+}
+
+html[data-density="cozy"] .cx-ai-composer {
+  padding: 0.625rem;
+}
+
+/* --- Compact Density --- */
+html[data-density="compact"] .cx-app-header {
+  height: 2.375rem;
+  padding-left: 0.625rem;
+  padding-right: 0.625rem;
+  gap: 0.375rem;
+}
+
+html[data-density="compact"] .cx-header-btn {
+  min-height: 28px;
+  padding: 0.2rem 0.5rem;
+  font-size: 11.5px;
+  border-radius: 0.45rem;
+}
+
+html[data-density="compact"] .cx-header-icon-btn {
+  min-height: 28px;
+  min-width: 28px;
+  padding: 0.25rem;
+  border-radius: 0.45rem;
+}
+
+html[data-density="compact"] .cx-main-scroll {
+  padding: 0.625rem 0.75rem;
+}
+
+@media (min-width: 640px) {
+  html[data-density="compact"] .cx-main-scroll {
+    padding: 0.75rem 1rem;
+  }
+}
+
+html[data-density="compact"] .codexia-page-sheet {
+  padding: 0.875rem 1rem 1.35rem;
+  border-radius: 0.75rem;
+}
+
+@media (min-width: 640px) {
+  html[data-density="compact"] .codexia-page-sheet {
+    padding: 1rem 1.35rem 1.5rem;
+  }
+}
+
+html[data-density="compact"] .cx-page-header {
+  margin-bottom: 0.75rem;
+}
+
+html[data-density="compact"] .cx-page-icon-box {
+  width: 2.25rem;
+  height: 2.25rem;
+  font-size: 1.15rem;
+  border-radius: 0.55rem;
+}
+
+html[data-density="compact"] .cx-page-title-size {
+  font-size: 1.5rem;
+  line-height: 1.2;
+}
+
+@media (min-width: 640px) {
+  html[data-density="compact"] .cx-page-title-size {
+    font-size: 1.75rem;
+  }
+}
+
+html[data-density="compact"] .cx-sidebar-hdr {
+  padding: 0.45rem 0.625rem;
+}
+
+html[data-density="compact"] .cx-sidebar-search {
+  padding: 0.375rem 0.5rem 0.25rem;
+}
+
+html[data-density="compact"] .cx-sidebar-search-input {
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+}
+
+html[data-density="compact"] .cx-sidebar-list {
+  padding: 0.15rem 0.25rem;
+}
+
+html[data-density="compact"] .cx-tree-row {
+  min-height: 25px;
+  padding-top: 0.1rem;
+  padding-bottom: 0.1rem;
+  padding-right: 0.35rem;
+  border-radius: 0.375rem;
+}
+
+html[data-density="compact"] .cx-tree-row-title {
+  font-size: 12.5px;
+}
+
+html[data-density="compact"] .cx-sidebar-footer {
+  padding: 0.375rem;
+}
+
+html[data-density="compact"] .cx-sidebar-footer-btn {
+  min-height: 28px;
+  min-width: 28px;
+  padding: 0.2rem 0.45rem;
+  font-size: 11.5px;
+  border-radius: 0.45rem;
+}
+
+html[data-density="compact"] .cx-editor-ribbon {
+  padding: 0.25rem 0.5rem;
+  margin-bottom: 0.75rem;
+  border-radius: 0.6rem;
+}
+
+html[data-density="compact"] .cx-ribbon-btn {
+  min-height: 24px;
+  min-width: 24px;
+  padding-left: 0.3rem;
+  padding-right: 0.3rem;
+}
+
+html[data-density="compact"] .cx-table-bar {
+  padding: 0.25rem 0.5rem;
+}
+
+html[data-density="compact"] .cx-table-bar-btn {
+  min-height: 26px;
+  min-width: 26px;
+  padding: 0.2rem 0.35rem;
+}
+
+html[data-density="compact"] .cx-backlinks-section {
+  margin-top: 1.5rem;
+  padding-top: 0.75rem;
+}
+
+html[data-density="compact"] .cx-ai-hdr {
+  padding: 0.45rem 0.625rem;
+}
+
+html[data-density="compact"] .cx-ai-tabs {
+  padding: 0.25rem 0.625rem;
+}
+
+html[data-density="compact"] .cx-ai-controls {
+  padding: 0.45rem 0.625rem;
+}
+
+html[data-density="compact"] .cx-ai-scroll {
+  padding: 0.5rem;
+}
+
+html[data-density="compact"] .cx-ai-scroll > * + * {
+  margin-top: 0.5rem;
+}
+
+html[data-density="compact"] .cx-ai-composer {
+  padding: 0.45rem;
+}
