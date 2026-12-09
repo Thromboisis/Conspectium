@@ -1,6 +1,18 @@
 import { Extension, Mark, Node, mergeAttributes } from '@tiptap/core';
+import Table, { TableView } from '@tiptap/extension-table';
 import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
+import TableRow from '@tiptap/extension-table-row';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import {
+  CellSelection,
+  TableMap,
+  columnResizing,
+  columnResizingPluginKey,
+  tableEditing,
+} from '@tiptap/pm/tables';
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { ReactNodeViewRenderer, type Editor } from '@tiptap/react';
 import {
   isAllowedVideoIframeSrc,
@@ -547,6 +559,816 @@ export const WikiLinkExtension = Node.create({
     return node.attrs.label || '';
   },
 });
+
+export const TABLE_MIN_COL_WIDTH = 48;
+export const TABLE_MAX_COL_WIDTH = 900;
+export const TABLE_MIN_ROW_HEIGHT = 28;
+export const TABLE_MAX_ROW_HEIGHT = 800;
+
+export function normalizeColWidth(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.max(TABLE_MIN_COL_WIDTH, Math.min(TABLE_MAX_COL_WIDTH, Math.round(num)));
+}
+
+export function normalizeRowHeight(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.max(TABLE_MIN_ROW_HEIGHT, Math.min(TABLE_MAX_ROW_HEIGHT, Math.round(num)));
+}
+
+function findActiveTable(editor: Editor): { tablePos: number; tableNode: ProseMirrorNode } | null {
+  const { $from } = editor.state.selection;
+  for (let depth = $from.depth; depth > 0; depth--) {
+    const node = $from.node(depth);
+    if (node.type.name === 'table') {
+      return { tablePos: $from.before(depth), tableNode: node };
+    }
+  }
+  return null;
+}
+
+function measureTableColumnWidthsFromDom(
+  view: EditorView,
+  tablePos: number,
+  tableNode: ProseMirrorNode,
+  minWidth = TABLE_MIN_COL_WIDTH
+): number[] | null {
+  const map = TableMap.get(tableNode);
+  const start = tablePos + 1;
+  const widths = new Array<number>(map.width).fill(0);
+
+  // First honor any stored colwidth attrs
+  for (let r = 0; r < map.height; r++) {
+    for (let c = 0; c < map.width; c++) {
+      if (widths[c] > 0) continue;
+      const cellPos = map.map[r * map.width + c];
+      const cell = tableNode.nodeAt(cellPos);
+      const cellCol = map.colCount(cellPos);
+      const idx = c - cellCol;
+      const cw = cell?.attrs?.colwidth;
+      if (Array.isArray(cw) && typeof cw[idx] === 'number' && cw[idx] > 0) {
+        widths[c] = Math.max(minWidth, Math.round(cw[idx]));
+      }
+    }
+  }
+
+  // Fill any un-set columns by measuring rendered DOM cells (preferring colspan === 1)
+  for (let c = 0; c < map.width; c++) {
+    if (widths[c] > 0) continue;
+    let fallbackWidth = 0;
+    for (let r = 0; r < map.height; r++) {
+      const cellPos = map.map[r * map.width + c];
+      const cell = tableNode.nodeAt(cellPos);
+      if (!cell) continue;
+      const domNode = view.nodeDOM(start + cellPos);
+      if (!(domNode instanceof HTMLElement)) continue;
+      const rectWidth = domNode.getBoundingClientRect().width;
+      if (rectWidth <= 0) continue;
+      const colspan = Math.max(1, Number(cell.attrs.colspan) || 1);
+      if (colspan === 1) {
+        widths[c] = Math.max(minWidth, Math.round(rectWidth));
+        break;
+      }
+      if (fallbackWidth === 0) {
+        fallbackWidth = Math.max(minWidth, Math.round(rectWidth / colspan));
+      }
+    }
+    if (widths[c] === 0) {
+      widths[c] = fallbackWidth || 140;
+    }
+  }
+
+  return widths;
+}
+
+function applyMissingColumnWidths(
+  view: EditorView,
+  tablePos: number,
+  tableNode: ProseMirrorNode,
+  minWidth = TABLE_MIN_COL_WIDTH,
+  addToHistory = false
+): boolean {
+  const map = TableMap.get(tableNode);
+  const start = tablePos + 1;
+
+  // Check whether any cell lacks explicit colwidth entries
+  let hasMissing = false;
+  for (let c = 0; c < map.width; c++) {
+    const cellPos = map.map[c];
+    const cell = tableNode.nodeAt(cellPos);
+    const cellCol = map.colCount(cellPos);
+    const idx = c - cellCol;
+    const cw = cell?.attrs?.colwidth;
+    if (!Array.isArray(cw) || !cw[idx]) {
+      hasMissing = true;
+      break;
+    }
+  }
+  if (!hasMissing) return false;
+
+  const widths = measureTableColumnWidthsFromDom(view, tablePos, tableNode, minWidth);
+  if (!widths) return false;
+
+  const tr = view.state.tr;
+  const visited = new Set<number>();
+
+  for (let r = 0; r < map.height; r++) {
+    for (let c = 0; c < map.width; c++) {
+      const cellPos = map.map[r * map.width + c];
+      if (visited.has(cellPos)) continue;
+      visited.add(cellPos);
+      const cell = tableNode.nodeAt(cellPos);
+      if (!cell) continue;
+      const colspan = Math.max(1, Number(cell.attrs.colspan) || 1);
+      const cellCol = map.colCount(cellPos);
+      const existing = Array.isArray(cell.attrs.colwidth)
+        ? cell.attrs.colwidth.slice(0, colspan)
+        : new Array<number>(colspan).fill(0);
+      let changed = false;
+      for (let i = 0; i < colspan; i++) {
+        if (!existing[i] || existing[i] <= 0) {
+          existing[i] = widths[cellCol + i] ?? Math.max(minWidth, 140);
+          changed = true;
+        }
+      }
+      if (changed) {
+        tr.setNodeMarkup(start + cellPos, undefined, {
+          ...cell.attrs,
+          colwidth: existing,
+        });
+      }
+    }
+  }
+
+  if (!tr.docChanged) return false;
+  if (!addToHistory) {
+    tr.setMeta('addToHistory', false);
+  }
+  view.dispatch(tr);
+  return true;
+}
+
+/**
+ * Resizable Table extension that keeps ProseMirror's columnResizing plugin & TableView
+ * registered across View Only <-> Edit Mode transitions while respecting `view.editable`,
+ * and snapshots sibling column widths on drag start so every border (including the last) tracks 1:1.
+ */
+export const ResizableTable = Table.extend({
+  addProseMirrorPlugins() {
+    const cellMinWidth = this.options.cellMinWidth ?? TABLE_MIN_COL_WIDTH;
+    const snapshotPlugin = new Plugin({
+      key: new PluginKey('tableColumnWidthSnapshot'),
+      props: {
+        handleDOMEvents: {
+          mousedown: (view, downEvent) => {
+            if (!view.editable || !this.options.resizable) return false;
+            if (downEvent.button !== 0) return false;
+            const resizeState = columnResizingPluginKey.getState(view.state);
+            if (!resizeState || resizeState.activeHandle < 0 || resizeState.dragging) {
+              return false;
+            }
+            const startX = downEvent.clientX;
+            const win = view.dom.ownerDocument.defaultView ?? window;
+            let snapped = false;
+
+            const onMove = (moveEvent: MouseEvent) => {
+              if (snapped) return;
+              if (Math.abs(moveEvent.clientX - startX) < 2) return;
+              snapped = true;
+              cleanup();
+              const currentResize = columnResizingPluginKey.getState(view.state);
+              const handlePos = currentResize?.activeHandle ?? -1;
+              if (handlePos < 0 || handlePos > view.state.doc.content.size) return;
+              const $cell = view.state.doc.resolve(handlePos);
+              for (let d = $cell.depth; d > 0; d--) {
+                const node = $cell.node(d);
+                if (node.type.name === 'table') {
+                  applyMissingColumnWidths(view, $cell.before(d), node, cellMinWidth, false);
+                  break;
+                }
+              }
+            };
+
+            const cleanup = () => {
+              win.removeEventListener('mousemove', onMove, true);
+              win.removeEventListener('mouseup', cleanup, true);
+            };
+
+            win.addEventListener('mousemove', onMove, true);
+            win.addEventListener('mouseup', cleanup, true);
+            return false;
+          },
+        },
+      },
+    });
+
+    return [
+      ...(this.options.resizable
+        ? [
+            snapshotPlugin,
+            columnResizing({
+              handleWidth: this.options.handleWidth,
+              cellMinWidth,
+              defaultCellMinWidth: cellMinWidth,
+              View: this.options.View ?? TableView,
+              lastColumnResizable: this.options.lastColumnResizable,
+            }),
+          ]
+        : []),
+      tableEditing({
+        allowTableNodeSelection: this.options.allowTableNodeSelection,
+      }),
+    ];
+  },
+});
+
+const tableRowResizingPluginKey = new PluginKey<{
+  activeRowPos: number | null;
+  dragging: {
+    rowPos: number;
+    startY: number;
+    startHeight: number;
+    lastHeight: number;
+  } | null;
+}>('tableRowResizing');
+
+const ROW_HANDLE_THRESHOLD_PX = 5;
+
+function findRowBorderTarget(
+  view: EditorView,
+  event: MouseEvent
+): { rowPos: number; trEl: HTMLTableRowElement } | null {
+  const targetEl = event.target as HTMLElement | null;
+  const cellEl = targetEl?.closest?.('td, th') as HTMLTableCellElement | null;
+  if (!cellEl || !view.dom.contains(cellEl)) return null;
+
+  const trEl = cellEl.closest('tr') as HTMLTableRowElement | null;
+  if (!trEl) return null;
+
+  const cellRect = cellEl.getBoundingClientRect();
+  let targetTr: HTMLTableRowElement | null = null;
+
+  if (Math.abs(cellRect.bottom - event.clientY) <= ROW_HANDLE_THRESHOLD_PX) {
+    // Handle bottom border of the row (or bottom-most row for rowSpan > 1)
+    const span = Math.max(1, cellEl.rowSpan || 1);
+    if (span === 1) {
+      targetTr = trEl;
+    } else {
+      const table = trEl.closest('table');
+      const targetRowIdx = trEl.rowIndex + span - 1;
+      targetTr = (table?.rows?.[targetRowIdx] as HTMLTableRowElement | undefined) ?? trEl;
+    }
+  } else if (Math.abs(cellRect.top - event.clientY) <= ROW_HANDLE_THRESHOLD_PX - 1) {
+    // Hovering slightly below a row divider grabs the row above it
+    const prev = trEl.previousElementSibling;
+    if (prev instanceof HTMLTableRowElement) {
+      targetTr = prev;
+    }
+  }
+
+  if (!targetTr) return null;
+  const firstCell = targetTr.querySelector('td, th');
+  if (!firstCell) return null;
+
+  try {
+    const pos = view.posAtDOM(firstCell, 0);
+    const $pos = view.state.doc.resolve(pos);
+    for (let depth = $pos.depth; depth > 0; depth--) {
+      const node = $pos.node(depth);
+      if (node.type.name === 'tableRow') {
+        return { rowPos: $pos.before(depth), trEl: targetTr };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Table Row extension supporting persistent `rowHeight` (px) and interactive bottom-border
+ * mouse dragging with live preview and undoable ProseMirror transactions.
+ */
+export const StyledTableRow = TableRow.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      rowHeight: {
+        default: null,
+        parseHTML: (element) => {
+          const explicit = element.getAttribute('data-row-height');
+          if (explicit !== null && explicit !== '') {
+            return normalizeRowHeight(explicit);
+          }
+          const inlineHeight = element.style?.height?.trim() || '';
+          const pxMatch = inlineHeight.match(/^(\d+(?:\.\d+)?)px$/i);
+          if (pxMatch) {
+            return normalizeRowHeight(pxMatch[1]);
+          }
+          return null;
+        },
+        renderHTML: (attributes) => {
+          const height = normalizeRowHeight(attributes.rowHeight);
+          if (!height) return {};
+          return {
+            'data-row-height': String(height),
+            style: `height: ${height}px;`,
+          };
+        },
+      },
+    };
+  },
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: tableRowResizingPluginKey,
+        state: {
+          init: () => ({ activeRowPos: null as number | null, dragging: null as null | {
+            rowPos: number;
+            startY: number;
+            startHeight: number;
+            lastHeight: number;
+          } }),
+          apply(tr, prev) {
+            const meta = tr.getMeta(tableRowResizingPluginKey) as
+              | { setRowHandle?: number | null; setDragging?: typeof prev.dragging }
+              | undefined;
+            if (meta) {
+              if (meta.setRowHandle !== undefined) {
+                return { activeRowPos: meta.setRowHandle, dragging: null };
+              }
+              if (meta.setDragging !== undefined) {
+                return { activeRowPos: prev.activeRowPos, dragging: meta.setDragging };
+              }
+            }
+            if (prev.activeRowPos !== null && tr.docChanged) {
+              const mapped = tr.mapping.map(prev.activeRowPos, -1);
+              const node = tr.doc.nodeAt(mapped);
+              const valid = node?.type.name === 'tableRow';
+              return {
+                activeRowPos: valid ? mapped : null,
+                dragging: prev.dragging && valid ? { ...prev.dragging, rowPos: mapped } : null,
+              };
+            }
+            return prev;
+          },
+        },
+        props: {
+          attributes: (state): Record<string, string> => {
+            const pluginState = tableRowResizingPluginKey.getState(state);
+            return pluginState && pluginState.activeRowPos !== null
+              ? { class: 'row-resize-cursor' }
+              : {};
+          },
+          decorations: (state) => {
+            const pluginState = tableRowResizingPluginKey.getState(state);
+            if (!pluginState || pluginState.activeRowPos === null) {
+              return DecorationSet.empty;
+            }
+            const rowNode = state.doc.nodeAt(pluginState.activeRowPos);
+            if (!rowNode || rowNode.type.name !== 'tableRow') {
+              return DecorationSet.empty;
+            }
+            const classes = pluginState.dragging
+              ? 'cx-row-resize-active cx-row-resize-dragging'
+              : 'cx-row-resize-active';
+            return DecorationSet.create(state.doc, [
+              Decoration.node(pluginState.activeRowPos, pluginState.activeRowPos + rowNode.nodeSize, {
+                class: classes,
+              }),
+            ]);
+          },
+          handleDOMEvents: {
+            mousemove: (view, event) => {
+              const pluginState = tableRowResizingPluginKey.getState(view.state);
+              if (!pluginState) return false;
+              if (!view.editable) {
+                if (pluginState.activeRowPos !== null) {
+                  view.dispatch(
+                    view.state.tr.setMeta(tableRowResizingPluginKey, { setRowHandle: null })
+                  );
+                }
+                return false;
+              }
+              if (pluginState.dragging) return false;
+
+              // Let column resizing take priority at cell corners
+              const colState = columnResizingPluginKey.getState(view.state);
+              if (colState && (colState.dragging || colState.activeHandle > -1)) {
+                if (pluginState.activeRowPos !== null) {
+                  view.dispatch(
+                    view.state.tr.setMeta(tableRowResizingPluginKey, { setRowHandle: null })
+                  );
+                }
+                return false;
+              }
+
+              const hit = findRowBorderTarget(view, event);
+              const nextRowPos = hit ? hit.rowPos : null;
+              if (nextRowPos !== pluginState.activeRowPos) {
+                view.dispatch(
+                  view.state.tr.setMeta(tableRowResizingPluginKey, { setRowHandle: nextRowPos })
+                );
+              }
+              return false;
+            },
+            mouseleave: (view) => {
+              if (!view.editable) return false;
+              const pluginState = tableRowResizingPluginKey.getState(view.state);
+              if (pluginState && pluginState.activeRowPos !== null && !pluginState.dragging) {
+                view.dispatch(
+                  view.state.tr.setMeta(tableRowResizingPluginKey, { setRowHandle: null })
+                );
+              }
+              return false;
+            },
+            dblclick: (view, event) => {
+              if (!view.editable) return false;
+              const colState = columnResizingPluginKey.getState(view.state);
+              if (colState && colState.activeHandle > -1) return false;
+              const hit = findRowBorderTarget(view, event);
+              if (!hit) return false;
+              const rowNode = view.state.doc.nodeAt(hit.rowPos);
+              if (!rowNode || rowNode.type.name !== 'tableRow') return false;
+              if (rowNode.attrs.rowHeight != null) {
+                view.dispatch(
+                  view.state.tr.setNodeMarkup(hit.rowPos, undefined, {
+                    ...rowNode.attrs,
+                    rowHeight: null,
+                  })
+                );
+                event.preventDefault();
+                return true;
+              }
+              return false;
+            },
+            mousedown: (view, event) => {
+              if (!view.editable || event.button !== 0) return false;
+              const colState = columnResizingPluginKey.getState(view.state);
+              if (colState && (colState.activeHandle > -1 || colState.dragging)) return false;
+
+              const pluginState = tableRowResizingPluginKey.getState(view.state);
+              if (!pluginState || pluginState.activeRowPos === null || pluginState.dragging) {
+                return false;
+              }
+
+              const rowPos = pluginState.activeRowPos;
+              const rowNode = view.state.doc.nodeAt(rowPos);
+              if (!rowNode || rowNode.type.name !== 'tableRow') return false;
+
+              const domNode = view.nodeDOM(rowPos);
+              const trEl =
+                domNode instanceof HTMLTableRowElement
+                  ? domNode
+                  : findRowBorderTarget(view, event)?.trEl ?? null;
+              if (!trEl) return false;
+
+              const startHeight = Math.max(
+                TABLE_MIN_ROW_HEIGHT,
+                Math.round(trEl.getBoundingClientRect().height)
+              );
+              const startY = event.clientY;
+              let currentHeight = startHeight;
+
+              view.dispatch(
+                view.state.tr.setMeta(tableRowResizingPluginKey, {
+                  setDragging: {
+                    rowPos,
+                    startY,
+                    startHeight,
+                    lastHeight: startHeight,
+                  },
+                })
+              );
+
+              const win = view.dom.ownerDocument.defaultView ?? window;
+
+              const onMouseMove = (moveEvent: MouseEvent) => {
+                const deltaY = moveEvent.clientY - startY;
+                currentHeight = Math.max(
+                  TABLE_MIN_ROW_HEIGHT,
+                  Math.min(TABLE_MAX_ROW_HEIGHT, Math.round(startHeight + deltaY))
+                );
+                trEl.style.height = `${currentHeight}px`;
+              };
+
+              const onMouseUp = () => {
+                win.removeEventListener('mousemove', onMouseMove);
+                win.removeEventListener('mouseup', onMouseUp);
+
+                const latestState = tableRowResizingPluginKey.getState(view.state);
+                const activeRow = latestState?.dragging?.rowPos ?? rowPos;
+                const latestNode = view.state.doc.nodeAt(activeRow);
+
+                let tr = view.state.tr.setMeta(tableRowResizingPluginKey, {
+                  setDragging: null,
+                });
+                if (
+                  latestNode &&
+                  latestNode.type.name === 'tableRow' &&
+                  latestNode.attrs.rowHeight !== currentHeight
+                ) {
+                  tr = tr.setNodeMarkup(activeRow, undefined, {
+                    ...latestNode.attrs,
+                    rowHeight: currentHeight,
+                  });
+                }
+                view.dispatch(tr);
+              };
+
+              win.addEventListener('mousemove', onMouseMove);
+              win.addEventListener('mouseup', onMouseUp);
+              event.preventDefault();
+              return true;
+            },
+          },
+        },
+      }),
+    ];
+  },
+});
+
+export interface ActiveTableSizeInfo {
+  colWidth: number | null;
+  measuredColWidth: number;
+  rowHeight: number | null;
+  measuredRowHeight: number;
+  colIndex: number;
+  rowIndex: number;
+  colCount: number;
+  rowCount: number;
+}
+
+/**
+ * Reads the active cell's stored & rendered column width and row height for toolbar display.
+ */
+export function getActiveTableSizeInfo(editor: Editor): ActiveTableSizeInfo | null {
+  const found = findActiveTable(editor);
+  if (!found) return null;
+
+  const { tablePos, tableNode } = found;
+  const { $from } = editor.state.selection;
+  const map = TableMap.get(tableNode);
+  const start = tablePos + 1;
+
+  let cellPos = -1;
+  let cellNode: ProseMirrorNode | null = null;
+  let rowPos = -1;
+  let rowNode: ProseMirrorNode | null = null;
+
+  for (let d = $from.depth; d > 0; d--) {
+    const node = $from.node(d);
+    if (!cellNode && (node.type.name === 'tableCell' || node.type.name === 'tableHeader')) {
+      cellNode = node;
+      cellPos = $from.before(d) - start;
+    }
+    if (!rowNode && node.type.name === 'tableRow') {
+      rowNode = node;
+      rowPos = $from.before(d);
+    }
+  }
+
+  if (!cellNode || cellPos < 0 || !rowNode || rowPos < 0) return null;
+
+  const rect = map.findCell(cellPos);
+  const colIndex = rect.left;
+  const rowIndex = rect.top;
+  const cw = Array.isArray(cellNode.attrs.colwidth) ? cellNode.attrs.colwidth[0] : null;
+  const colWidth = normalizeColWidth(cw);
+  const rowHeight = normalizeRowHeight(rowNode.attrs.rowHeight);
+
+  let measuredColWidth = colWidth ?? 140;
+  let measuredRowHeight = rowHeight ?? 44;
+
+  try {
+    const cellDom = editor.view.nodeDOM(start + cellPos);
+    if (cellDom instanceof HTMLElement) {
+      const w = Math.round(cellDom.getBoundingClientRect().width);
+      if (w > 0) measuredColWidth = w;
+    }
+    const rowDom = editor.view.nodeDOM(rowPos);
+    if (rowDom instanceof HTMLElement) {
+      const h = Math.round(rowDom.getBoundingClientRect().height);
+      if (h > 0) measuredRowHeight = h;
+    }
+  } catch {
+    // Use fallback measurements
+  }
+
+  return {
+    colWidth,
+    measuredColWidth,
+    rowHeight,
+    measuredRowHeight,
+    colIndex,
+    rowIndex,
+    colCount: map.width,
+    rowCount: map.height,
+  };
+}
+
+/**
+ * Adjusts the width of the active column (or all columns touched by a CellSelection).
+ * Pass a number for explicit px, `{ delta }` for relative stepping, or `null` to reset to Auto.
+ */
+export function adjustActiveTableColumnWidth(
+  editor: Editor,
+  mode: number | { delta: number } | null
+): void {
+  const found = findActiveTable(editor);
+  if (!found) return;
+
+  const { state, view } = editor;
+  const { selection } = state;
+
+  // Determine target column indices from selection (supports CellSelection or single caret)
+  const info = getActiveTableSizeInfo(editor);
+  if (!info) return;
+
+  let minCol = info.colIndex;
+  let maxCol = info.colIndex;
+
+  if (selection instanceof CellSelection) {
+    const rect = TableMap.get(found.tableNode).rectBetween(
+      selection.$anchorCell.pos - (found.tablePos + 1),
+      selection.$headCell.pos - (found.tablePos + 1)
+    );
+    minCol = rect.left;
+    maxCol = Math.max(rect.left, rect.right - 1);
+  }
+
+  // When setting explicit/delta width, snapshot missing sibling columns first so layout stays anchored
+  if (mode !== null) {
+    applyMissingColumnWidths(view, found.tablePos, found.tableNode, TABLE_MIN_COL_WIDTH, true);
+  }
+
+  // Re-read fresh table node after optional snapshot
+  const fresh = findActiveTable(editor);
+  if (!fresh) return;
+  const map = TableMap.get(fresh.tableNode);
+  const start = fresh.tablePos + 1;
+  const tr = editor.state.tr;
+  const visited = new Set<number>();
+
+  let targetWidth: number | null = null;
+  if (typeof mode === 'number') {
+    targetWidth = Math.max(TABLE_MIN_COL_WIDTH, Math.min(TABLE_MAX_COL_WIDTH, Math.round(mode)));
+  } else if (mode && typeof mode === 'object') {
+    const base = info.colWidth ?? info.measuredColWidth;
+    targetWidth = Math.max(
+      TABLE_MIN_COL_WIDTH,
+      Math.min(TABLE_MAX_COL_WIDTH, Math.round(base + mode.delta))
+    );
+  }
+
+  for (let r = 0; r < map.height; r++) {
+    for (let c = minCol; c <= maxCol; c++) {
+      const cellPos = map.map[r * map.width + c];
+      if (visited.has(cellPos)) continue;
+      visited.add(cellPos);
+
+      const cell = fresh.tableNode.nodeAt(cellPos);
+      if (!cell) continue;
+      const colspan = Math.max(1, Number(cell.attrs.colspan) || 1);
+      const cellCol = map.colCount(cellPos);
+      const existing = Array.isArray(cell.attrs.colwidth)
+        ? cell.attrs.colwidth.slice(0, colspan)
+        : new Array<number>(colspan).fill(0);
+
+      for (let tc = minCol; tc <= maxCol; tc++) {
+        const localIdx = tc - cellCol;
+        if (localIdx >= 0 && localIdx < colspan) {
+          existing[localIdx] = targetWidth ?? 0;
+        }
+      }
+
+      const allZero = existing.every((w) => !w || w <= 0);
+      tr.setNodeMarkup(start + cellPos, undefined, {
+        ...cell.attrs,
+        colwidth: allZero ? null : existing,
+      });
+    }
+  }
+
+  if (tr.docChanged) {
+    editor.view.dispatch(tr);
+  }
+}
+
+/**
+ * Adjusts the height of the active row (or all rows touched by a CellSelection).
+ * Pass a number for explicit px, `{ delta }` for relative stepping, or `null` to reset to Auto.
+ */
+export function adjustActiveTableRowHeight(
+  editor: Editor,
+  mode: number | { delta: number } | null
+): void {
+  const found = findActiveTable(editor);
+  if (!found) return;
+
+  const info = getActiveTableSizeInfo(editor);
+  if (!info) return;
+
+  const { selection } = editor.state;
+  const map = TableMap.get(found.tableNode);
+  let minRow = info.rowIndex;
+  let maxRow = info.rowIndex;
+
+  if (selection instanceof CellSelection) {
+    const rect = map.rectBetween(
+      selection.$anchorCell.pos - (found.tablePos + 1),
+      selection.$headCell.pos - (found.tablePos + 1)
+    );
+    minRow = rect.top;
+    maxRow = Math.max(rect.top, rect.bottom - 1);
+  }
+
+  let nextHeight: number | null = null;
+  if (typeof mode === 'number') {
+    nextHeight = Math.max(TABLE_MIN_ROW_HEIGHT, Math.min(TABLE_MAX_ROW_HEIGHT, Math.round(mode)));
+  } else if (mode && typeof mode === 'object') {
+    const base = info.rowHeight ?? info.measuredRowHeight;
+    nextHeight = Math.max(
+      TABLE_MIN_ROW_HEIGHT,
+      Math.min(TABLE_MAX_ROW_HEIGHT, Math.round(base + mode.delta))
+    );
+  }
+
+  const tr = editor.state.tr;
+  let rowIndex = 0;
+  found.tableNode.forEach((rowNode, rowOffset) => {
+    if (rowNode.type.name === 'tableRow') {
+      if (rowIndex >= minRow && rowIndex <= maxRow && rowNode.attrs.rowHeight !== nextHeight) {
+        tr.setNodeMarkup(found.tablePos + 1 + rowOffset, undefined, {
+          ...rowNode.attrs,
+          rowHeight: nextHeight,
+        });
+      }
+      rowIndex++;
+    }
+  });
+
+  if (tr.docChanged) {
+    editor.view.dispatch(tr);
+  }
+}
+
+/**
+ * Distributes all columns in the active table back to equal fluid widths.
+ */
+export function distributeTableColumnsEvenly(editor: Editor): void {
+  const found = findActiveTable(editor);
+  if (!found) return;
+
+  const tr = editor.state.tr;
+  found.tableNode.descendants((node, pos) => {
+    if ((node.type.name === 'tableCell' || node.type.name === 'tableHeader') && node.attrs.colwidth) {
+      tr.setNodeMarkup(found.tablePos + 1 + pos, undefined, {
+        ...node.attrs,
+        colwidth: null,
+      });
+    }
+  });
+
+  if (tr.docChanged) {
+    editor.view.dispatch(tr);
+  }
+}
+
+/**
+ * Resets both column widths and row heights across the active table back to Auto.
+ */
+export function resetTableSizes(editor: Editor): void {
+  const found = findActiveTable(editor);
+  if (!found) return;
+
+  const tr = editor.state.tr;
+  found.tableNode.descendants((node, pos) => {
+    const absPos = found.tablePos + 1 + pos;
+    if (node.type.name === 'tableRow' && node.attrs.rowHeight != null) {
+      tr.setNodeMarkup(absPos, undefined, {
+        ...node.attrs,
+        rowHeight: null,
+      });
+    } else if (
+      (node.type.name === 'tableCell' || node.type.name === 'tableHeader') &&
+      node.attrs.colwidth
+    ) {
+      tr.setNodeMarkup(absPos, undefined, {
+        ...node.attrs,
+        colwidth: null,
+      });
+    }
+  });
+
+  if (tr.docChanged) {
+    editor.view.dispatch(tr);
+  }
+}
 
 /**
  * Styled Table Header cell supporting customizable background colors

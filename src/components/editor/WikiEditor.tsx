@@ -11,8 +11,6 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
-import Table from '@tiptap/extension-table';
-import TableRow from '@tiptap/extension-table-row';
 import Placeholder from '@tiptap/extension-placeholder';
 import TextAlign from '@tiptap/extension-text-align';
 import Underline from '@tiptap/extension-underline';
@@ -75,20 +73,29 @@ import {
   X,
 } from 'lucide-react';
 import {
+  adjustActiveTableColumnWidth,
+  adjustActiveTableRowHeight,
   applyTableHeaderColor,
   CalloutExtension,
+  distributeTableColumnsEvenly,
   FontFamilyExtension,
   FontSizeExtension,
   getActiveTableHeaderColor,
+  getActiveTableSizeInfo,
   IndentExtension,
+  ResizableTable,
+  resetTableSizes,
   SpacingExtension,
   StyledTableCell,
   StyledTableHeader,
+  StyledTableRow,
   SubscriptExtension,
   SuperscriptExtension,
+  TABLE_MIN_COL_WIDTH,
   WikiImageExtension,
   WikiLinkExtension,
   WikiVideoExtension,
+  type ActiveTableSizeInfo,
 } from './tiptapExtensions';
 import { MediaInsertModal, type MediaInsertPayload } from './MediaInsertModal';
 import { SnippetModal, type SnippetDraft } from './SnippetModal';
@@ -216,7 +223,16 @@ const QUICK_AI_CURSOR_PROMPTS = [
   'Add a bulleted timeline of key events',
 ];
 
-type RibbonMenuKey = 'style' | 'font' | 'size' | 'color' | 'highlight' | 'spacing' | 'snippets' | null;
+type RibbonMenuKey =
+  | 'style'
+  | 'font'
+  | 'size'
+  | 'color'
+  | 'highlight'
+  | 'spacing'
+  | 'snippets'
+  | 'tableSize'
+  | null;
 
 type StylePresetId =
   | 'normal'
@@ -371,6 +387,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   );
 
   const [inTable, setInTable] = useState(false);
+  const [tableSizeInfo, setTableSizeInfo] = useState<ActiveTableSizeInfo | null>(null);
   const [activeHeaderBg, setActiveHeaderBg] = useState('#1a73e8');
   const [openRibbonMenu, setOpenRibbonMenu] = useState<RibbonMenuKey>(null);
   const [snippetMenuFilter, setSnippetMenuFilter] = useState('');
@@ -598,10 +615,13 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       }),
       IndentExtension,
       SpacingExtension,
-      Table.configure({
+      ResizableTable.configure({
         resizable: true,
+        handleWidth: 6,
+        cellMinWidth: TABLE_MIN_COL_WIDTH,
+        lastColumnResizable: true,
       }),
-      TableRow,
+      StyledTableRow,
       StyledTableHeader,
       StyledTableCell,
       CalloutExtension,
@@ -620,6 +640,9 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       if (localEditPendingRef.current) {
         localEditPendingRef.current = false;
         onContentChangeRef.current(ed.getHTML());
+      }
+      if (ed.isActive('table')) {
+        setTableSizeInfo(getActiveTableSizeInfo(ed));
       }
       detectTriggers(ed);
     },
@@ -702,6 +725,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       setInTable(tableActive);
       if (tableActive) {
         setActiveHeaderBg(getActiveTableHeaderColor(ed));
+        setTableSizeInfo(getActiveTableSizeInfo(ed));
+      } else {
+        setTableSizeInfo(null);
+        setOpenRibbonMenu((m) => (m === 'tableSize' ? null : m));
       }
 
       const { from, to, empty } = ed.state.selection;
@@ -2483,6 +2510,203 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             >
               <AlignRight className="w-3.5 h-3.5" />
             </button>
+          </div>
+
+          {/* Column Width & Row Height controls */}
+          <div className="relative pr-2 border-r border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setTableSizeInfo(getActiveTableSizeInfo(editor));
+                setOpenRibbonMenu((m) => (m === 'tableSize' ? null : 'tableSize'));
+              }}
+              className={`cx-table-bar-btn inline-flex items-center gap-1.5 px-2 py-1.5 rounded-md min-h-[34px] whitespace-nowrap font-medium ${
+                openRibbonMenu === 'tableSize'
+                  ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                  : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+              }`}
+              title="Adjust column width and row height"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Size</span>
+              {tableSizeInfo && (tableSizeInfo.colWidth !== null || tableSizeInfo.rowHeight !== null) && (
+                <span className="text-[10px] font-mono tabular-nums opacity-75 hidden sm:inline">
+                  {tableSizeInfo.colWidth ? `${tableSizeInfo.colWidth}w` : 'auto'} ·{' '}
+                  {tableSizeInfo.rowHeight ? `${tableSizeInfo.rowHeight}h` : 'auto'}
+                </span>
+              )}
+              <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+            </button>
+
+            {openRibbonMenu === 'tableSize' && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 z-40 w-72 rounded-xl border cx-border cx-canvas shadow-xl p-3 space-y-3"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold cx-heading">Column Width</span>
+                    <span className="font-mono tabular-nums cx-muted">
+                      {tableSizeInfo?.colWidth
+                        ? `${tableSizeInfo.colWidth}px`
+                        : `Auto (${tableSizeInfo?.measuredColWidth ?? 140}px)`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        adjustActiveTableColumnWidth(editor, { delta: -24 });
+                        setTableSizeInfo(getActiveTableSizeInfo(editor));
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border cx-border cx-surface hover:bg-black/5 dark:hover:bg-white/10 cx-heading font-medium min-h-[34px]"
+                      title="Narrow column by 24px"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                      <span>Narrow</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        adjustActiveTableColumnWidth(editor, { delta: 24 });
+                        setTableSizeInfo(getActiveTableSizeInfo(editor));
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border cx-border cx-surface hover:bg-black/5 dark:hover:bg-white/10 cx-heading font-medium min-h-[34px]"
+                      title="Widen column by 24px"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Widen</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        adjustActiveTableColumnWidth(editor, null);
+                        setTableSizeInfo(getActiveTableSizeInfo(editor));
+                      }}
+                      disabled={!tableSizeInfo?.colWidth}
+                      className="px-2.5 py-1.5 rounded-lg border cx-border cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40 min-h-[34px] font-medium"
+                      title="Reset column width to Auto"
+                    >
+                      Auto
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {[100, 160, 240, 320].map((px) => (
+                      <button
+                        key={px}
+                        type="button"
+                        onClick={() => {
+                          adjustActiveTableColumnWidth(editor, px);
+                          setTableSizeInfo(getActiveTableSizeInfo(editor));
+                        }}
+                        className={`flex-1 py-1 rounded-md text-[11px] font-mono tabular-nums transition-colors ${
+                          tableSizeInfo?.colWidth === px
+                            ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)] font-semibold'
+                            : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        {px}px
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t cx-border">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold cx-heading">Row Height</span>
+                    <span className="font-mono tabular-nums cx-muted">
+                      {tableSizeInfo?.rowHeight
+                        ? `${tableSizeInfo.rowHeight}px`
+                        : `Auto (${tableSizeInfo?.measuredRowHeight ?? 44}px)`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        adjustActiveTableRowHeight(editor, { delta: -16 });
+                        setTableSizeInfo(getActiveTableSizeInfo(editor));
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border cx-border cx-surface hover:bg-black/5 dark:hover:bg-white/10 cx-heading font-medium min-h-[34px]"
+                      title="Shorten row by 16px"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                      <span>Shorter</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        adjustActiveTableRowHeight(editor, { delta: 16 });
+                        setTableSizeInfo(getActiveTableSizeInfo(editor));
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border cx-border cx-surface hover:bg-black/5 dark:hover:bg-white/10 cx-heading font-medium min-h-[34px]"
+                      title="Make row taller by 16px"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Taller</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        adjustActiveTableRowHeight(editor, null);
+                        setTableSizeInfo(getActiveTableSizeInfo(editor));
+                      }}
+                      disabled={!tableSizeInfo?.rowHeight}
+                      className="px-2.5 py-1.5 rounded-lg border cx-border cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40 min-h-[34px] font-medium"
+                      title="Reset row height to Auto"
+                    >
+                      Auto
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {[36, 56, 88, 128].map((px) => (
+                      <button
+                        key={px}
+                        type="button"
+                        onClick={() => {
+                          adjustActiveTableRowHeight(editor, px);
+                          setTableSizeInfo(getActiveTableSizeInfo(editor));
+                        }}
+                        className={`flex-1 py-1 rounded-md text-[11px] font-mono tabular-nums transition-colors ${
+                          tableSizeInfo?.rowHeight === px
+                            ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)] font-semibold'
+                            : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        {px}px
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 pt-2 border-t cx-border">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      distributeTableColumnsEvenly(editor);
+                      setTableSizeInfo(getActiveTableSizeInfo(editor));
+                    }}
+                    className="flex-1 py-1.5 px-2 rounded-lg border cx-border cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 font-medium text-[11px] min-h-[32px]"
+                    title="Make all columns equal width"
+                  >
+                    Equal Columns
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetTableSizes(editor);
+                      setTableSizeInfo(getActiveTableSizeInfo(editor));
+                    }}
+                    className="inline-flex items-center justify-center gap-1 py-1.5 px-2.5 rounded-lg border cx-border cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 font-medium text-[11px] min-h-[32px]"
+                    title="Reset all column widths and row heights"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Reset All</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Delete Table */}

@@ -201,6 +201,7 @@ export function sanitizeWikiHtml(html: string): string {
       'colspan',
       'rowspan',
       'colwidth',
+      'data-row-height',
       'style',
       'target',
       'rel',

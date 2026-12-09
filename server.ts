@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import { EventEmitter } from 'events';
 import express from 'express';
 import type http from 'http';
 import path from 'path';
@@ -1127,12 +1128,28 @@ export async function startCodexiaServer(
     }
   });
 
+  const viteUpgradeEmitter = new EventEmitter();
+  let viteDevServer: { close: () => Promise<void> } | null = null;
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: {
+          server: viteUpgradeEmitter as unknown as http.Server,
+        },
+        hmr:
+          process.env.DISABLE_HMR === 'true'
+            ? false
+            : {
+                server: viteUpgradeEmitter as unknown as http.Server,
+              },
+      },
       appType: 'spa',
     });
+    viteDevServer = vite;
     app.use(vite.middlewares);
   } else {
     const distPath = options.distDir ? path.resolve(options.distDir) : path.resolve(__dirname, 'dist');
@@ -1285,7 +1302,14 @@ export async function startCodexiaServer(
       });
 
       httpServer.on('upgrade', (req, socket, head) => {
-        collabServer.handleUpgrade(req, socket, head);
+        if (collabServer.handleUpgrade(req, socket, head)) {
+          return;
+        }
+        if (viteUpgradeEmitter.listenerCount('upgrade') > 0) {
+          viteUpgradeEmitter.emit('upgrade', req, socket, head);
+          return;
+        }
+        socket.destroy();
       });
 
       httpServer.once('error', (err: NodeJS.ErrnoException) => {
@@ -1326,6 +1350,7 @@ export async function startCodexiaServer(
     },
     close: () => {
       collabServer.shutdown();
+      void viteDevServer?.close().catch(() => undefined);
       void closeCurrentHttpServer();
     },
     getStatus,

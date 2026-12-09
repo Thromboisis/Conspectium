@@ -467,17 +467,19 @@ html[data-theme="tavern"] {
 
 /* Rich Tables */
 .codexia-editor .ProseMirror .tableWrapper {
+  width: 100%;
+  max-width: 100%;
   overflow-x: auto;
   margin: 1.25rem 0;
-  border-radius: 0.625rem;
-  border: 1px solid var(--page-border, #cbd5e1);
+  -webkit-overflow-scrolling: touch;
 }
 
 .codexia-editor .ProseMirror table {
   border-collapse: collapse;
   width: 100%;
+  max-width: none;
   margin: 0;
-  table-layout: auto;
+  table-layout: fixed;
   font-variant-numeric: tabular-nums;
 }
 
@@ -486,8 +488,11 @@ html[data-theme="tavern"] {
   border: 1px solid var(--page-border, #cbd5e1);
   padding: 0.65rem 0.85rem;
   vertical-align: top;
-  min-width: 100px;
+  min-width: 48px;
   position: relative;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .codexia-editor .ProseMirror th {
@@ -515,14 +520,33 @@ html[data-theme="tavern"] {
   z-index: 2;
 }
 
-.codexia-editor .ProseMirror .column-resize-handle {
+.codexia-editor:not(.codexia-editor-readonly) .ProseMirror.resize-cursor {
+  cursor: col-resize;
+}
+
+.codexia-editor:not(.codexia-editor-readonly) .ProseMirror.row-resize-cursor {
+  cursor: row-resize;
+}
+
+.codexia-editor:not(.codexia-editor-readonly) .ProseMirror .column-resize-handle {
   position: absolute;
   right: -2px;
-  top: 0;
-  bottom: 0;
-  width: 4px;
+  top: -1px;
+  bottom: -1px;
+  width: 3px;
   background-color: var(--cx-accent);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7);
   pointer-events: none;
+  z-index: 20;
+}
+
+.codexia-editor:not(.codexia-editor-readonly) .ProseMirror tr.cx-row-resize-active > td,
+.codexia-editor:not(.codexia-editor-readonly) .ProseMirror tr.cx-row-resize-active > th {
+  box-shadow: inset 0 -2px 0 0 var(--cx-accent), inset 0 -3px 0 0 rgba(255, 255, 255, 0.65);
+}
+
+.codexia-editor.codexia-editor-readonly .ProseMirror .column-resize-handle {
+  display: none;
 }
 
 /* AI markdown preview rendering */
