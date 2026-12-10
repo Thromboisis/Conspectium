@@ -7,6 +7,10 @@
   let currentLocalUrl = 'http://localhost:3000';
   let editingThemeId = null;
   let lastPayload = null;
+  let aiModelOptions = [{ id: 'gemini-4-hydrogen', label: 'Gemini 4 Flash' }];
+  let selectedAiModelId = 'gemini-4-hydrogen';
+  let aiModelMenuOpen = false;
+  let aiModelPickerDisabled = false;
 
   const BUILTIN_THEMES = [
     { id: 'light', label: 'Daylight (Light)' },
@@ -341,21 +345,13 @@
       keyBadge.className = `kv-value ${ai.configured ? 'ok-text' : 'warn-text'}`;
       $('envFilePath').textContent = st.envFilePath || '.env';
 
-      const modelSelect = $('defaultAiModelSelect');
-      if (modelSelect) {
-        const models = Array.isArray(ai.availableModels) && ai.availableModels.length > 0
+      const modelList =
+        Array.isArray(ai.availableModels) && ai.availableModels.length > 0
           ? ai.availableModels
           : [{ id: ai.model || 'gemini-4-hydrogen', label: ai.model || 'Gemini 4 Flash' }];
-        const activeModel = ai.model || models[0].id;
-        modelSelect.textContent = '';
-        for (const m of models) {
-          const opt = document.createElement('option');
-          opt.value = m.id;
-          opt.textContent = m.label === m.id ? m.id : `${m.label} (${m.id})`;
-          modelSelect.appendChild(opt);
-        }
-        modelSelect.value = activeModel;
-      }
+      aiModelOptions = modelList;
+      selectedAiModelId = ai.model || modelList[0].id;
+      renderAiModelPicker();
     }
 
     const prefs = payload.prefs || {};
@@ -622,10 +618,11 @@
 
   $('refreshAiModelsBtn').addEventListener('click', async () => {
     const btn = $('refreshAiModelsBtn');
-    const selectEl = $('defaultAiModelSelect');
     const prevLabel = btn.textContent;
     btn.disabled = true;
-    if (selectEl) selectEl.disabled = true;
+    aiModelPickerDisabled = true;
+    closeAiModelMenu();
+    updateAiModelPickerDisabled();
     btn.textContent = 'Refreshing…';
     try {
       const res = await api.refreshAiModels();
@@ -653,7 +650,8 @@
     } finally {
       btn.textContent = prevLabel;
       btn.disabled = false;
-      if (selectEl) selectEl.disabled = false;
+      aiModelPickerDisabled = false;
+      updateAiModelPickerDisabled();
     }
   });
 
@@ -774,12 +772,50 @@
     }
   });
 
-  $('defaultAiModelSelect').addEventListener('change', async (e) => {
-    const model = e.target.value;
+  function formatModelDisplay(modelObj) {
+    if (!modelObj) return selectedAiModelId || 'Default';
+    return modelObj.label && modelObj.label !== modelObj.id
+      ? `${modelObj.label} (${modelObj.id})`
+      : modelObj.id;
+  }
+
+  function updateAiModelPickerDisabled() {
+    const trigger = $('defaultAiModelTrigger');
+    if (trigger) trigger.disabled = aiModelPickerDisabled;
+  }
+
+  function closeAiModelMenu() {
+    aiModelMenuOpen = false;
+    const menu = $('defaultAiModelMenu');
+    const trigger = $('defaultAiModelTrigger');
+    if (menu) menu.classList.add('hidden');
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  }
+
+  function openAiModelMenu() {
+    if (aiModelPickerDisabled) return;
+    aiModelMenuOpen = true;
+    const menu = $('defaultAiModelMenu');
+    const trigger = $('defaultAiModelTrigger');
+    if (menu) {
+      menu.classList.remove('hidden');
+      const selectedEl = menu.querySelector('.is-selected');
+      if (selectedEl && typeof selectedEl.scrollIntoView === 'function') {
+        selectedEl.scrollIntoView({ block: 'nearest' });
+      }
+    }
+    if (trigger) trigger.setAttribute('aria-expanded', 'true');
+  }
+
+  async function selectAiModel(modelId) {
+    closeAiModelMenu();
+    if (!modelId || modelId === selectedAiModelId) return;
+    selectedAiModelId = modelId;
+    renderAiModelPicker();
     try {
-      const payload = await api.setDefaultAiModel(model);
+      const payload = await api.setDefaultAiModel(modelId);
       renderPayload(payload);
-      showNotice($('envNotice'), `Default AI model set to ${model}.`, true);
+      showNotice($('envNotice'), `Default AI model set to ${modelId}.`, true);
     } catch (err) {
       showNotice(
         $('envNotice'),
@@ -787,6 +823,68 @@
         false
       );
       await refreshStatus();
+    }
+  }
+
+  function renderAiModelPicker() {
+    const triggerText = $('defaultAiModelTriggerText');
+    const menu = $('defaultAiModelMenu');
+    if (!triggerText || !menu) return;
+
+    const currentOpt =
+      aiModelOptions.find((m) => m.id === selectedAiModelId) ||
+      aiModelOptions[0] || { id: selectedAiModelId, label: selectedAiModelId };
+    triggerText.textContent = formatModelDisplay(currentOpt);
+    updateAiModelPickerDisabled();
+
+    menu.textContent = '';
+    for (const m of aiModelOptions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('role', 'option');
+      const isSelected = m.id === selectedAiModelId;
+      btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      btn.className = `model-picker-option${isSelected ? ' is-selected' : ''}`;
+
+      const labelEl = document.createElement('span');
+      labelEl.className = 'model-picker-option-label';
+      labelEl.textContent = m.label || m.id;
+      btn.appendChild(labelEl);
+
+      if (m.label && m.label !== m.id) {
+        const idEl = document.createElement('span');
+        idEl.className = 'model-picker-option-id';
+        idEl.textContent = m.id;
+        btn.appendChild(idEl);
+      }
+
+      btn.addEventListener('click', () => {
+        void selectAiModel(m.id);
+      });
+      menu.appendChild(btn);
+    }
+  }
+
+  $('defaultAiModelTrigger').addEventListener('click', () => {
+    if (aiModelMenuOpen) {
+      closeAiModelMenu();
+    } else {
+      openAiModelMenu();
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!aiModelMenuOpen) return;
+    const picker = $('defaultAiModelPicker');
+    if (picker && !picker.contains(e.target)) {
+      closeAiModelMenu();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && aiModelMenuOpen) {
+      closeAiModelMenu();
+      $('defaultAiModelTrigger')?.focus();
     }
   });
 

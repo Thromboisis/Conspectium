@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Users } from 'lucide-react';
+import { Check, User, Users } from 'lucide-react';
 import {
   COLLABORATOR_COLORS,
   type CollaboratorIdentity,
@@ -98,7 +98,7 @@ export function CollaboratorPresenceBar({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors min-h-[38px]"
+        className="cx-header-btn inline-flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors min-h-[38px] min-w-[38px] sm:min-w-0"
         title={
           samePageOthers.length > 0
             ? `${samePageOthers.length + 1} authors on this page — click to edit your collaborator name & color`
@@ -106,7 +106,12 @@ export function CollaboratorPresenceBar({
         }
         aria-label="Collaborators and your display profile"
       >
-        <div className="flex items-center -space-x-1.5">
+        <User
+          className="w-4 h-4 sm:hidden shrink-0"
+          style={{ color: currentUser.color }}
+          aria-hidden="true"
+        />
+        <div className="hidden sm:flex items-center -space-x-1.5">
           {visibleAvatars.map((u) => (
             <span
               key={u.id}
@@ -131,7 +136,7 @@ export function CollaboratorPresenceBar({
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full mt-1.5 z-50 w-72 rounded-xl border cx-border cx-canvas shadow-xl p-3.5 space-y-3.5">
+        <div className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1.5 z-50 sm:w-72 rounded-xl border cx-border cx-canvas shadow-xl p-3.5 space-y-3.5">
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wider cx-muted">

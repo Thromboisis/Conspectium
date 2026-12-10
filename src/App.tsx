@@ -1627,8 +1627,8 @@ export default function App() {
       />
 
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
-        <header className="cx-app-header h-14 shrink-0 px-3 sm:px-5 border-b cx-header flex items-center justify-between gap-4">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <header className="cx-app-header h-14 shrink-0 px-2.5 sm:px-5 border-b cx-header flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setSidebarMobileOpen(true)}
@@ -1653,12 +1653,12 @@ export default function App() {
             </button>
 
             {/* Browser-style Back / Forward Navigation */}
-            <div className="flex items-center gap-0.5 shrink-0 pr-1 border-r border-slate-200 dark:border-slate-800 mr-0.5">
+            <div className="flex items-center gap-0.5 shrink-0 pr-0.5 sm:pr-1 border-r border-slate-200 dark:border-slate-800 mr-0.5">
               <button
                 type="button"
                 onClick={handleGoBack}
                 disabled={!prevHistoryPage?.page}
-                className="cx-header-icon-btn p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center"
+                className="cx-header-icon-btn p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[32px] sm:min-w-[36px] flex items-center justify-center"
                 title={
                   prevHistoryPage?.page
                     ? `Back to ${prevHistoryPage.page.title}`
@@ -1672,7 +1672,7 @@ export default function App() {
                 type="button"
                 onClick={handleGoForward}
                 disabled={!nextHistoryPage?.page}
-                className="cx-header-icon-btn p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center"
+                className="cx-header-icon-btn p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[32px] sm:min-w-[36px] flex items-center justify-center"
                 title={
                   nextHistoryPage?.page
                     ? `Forward to ${nextHistoryPage.page.title}`
@@ -1708,7 +1708,7 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <CollaboratorPresenceBar
               currentUser={collaborator}
               onlineUsers={onlineUsers}
@@ -1722,7 +1722,7 @@ export default function App() {
               type="button"
               onClick={() => (isEditing ? exitEditMode() : enterEditMode())}
               disabled={!activePage}
-              className={`cx-header-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 min-h-[38px] disabled:opacity-40 ${
+              className={`cx-header-btn inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 min-h-[38px] min-w-[38px] sm:min-w-0 disabled:opacity-40 ${
                 isEditing
                   ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
                   : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1732,16 +1732,17 @@ export default function App() {
                   ? 'Switch to View Only mode (hides editing ribbon)'
                   : 'Click to edit this page'
               }
+              aria-label={isEditing ? 'Switch to View Only mode' : 'Edit page'}
             >
               {isEditing ? (
                 <>
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>View Only</span>
+                  <Eye className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">View Only</span>
                 </>
               ) : (
                 <>
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>Edit</span>
+                  <Pencil className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Edit</span>
                 </>
               )}
             </button>
@@ -1751,7 +1752,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleOpenTokenLogModal}
-              className="cx-header-btn inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+              className="cx-header-btn inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[38px] min-w-[38px] sm:min-w-0"
               title={
                 tokenUsageSummary.totalRequests > 0
                   ? `AI usage: ${tokenUsageSummary.totalTokens.toLocaleString()} tokens (${formatUsdCost(tokenUsageSummary.estimatedCostUsd)} est.) across ${tokenUsageSummary.totalRequests} ${tokenUsageSummary.totalRequests === 1 ? 'call' : 'calls'}. Click to view log.`
@@ -1759,8 +1760,8 @@ export default function App() {
               }
               aria-label="View AI token usage and estimated cost log"
             >
-              <Coins className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span className="font-mono tabular-nums">
+              <Coins className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="hidden sm:inline font-mono tabular-nums">
                 {formatCompactTokenCount(tokenUsageSummary.totalTokens)} tok
               </span>
               {tokenUsageSummary.totalRequests > 0 && (
@@ -1774,24 +1775,27 @@ export default function App() {
               type="button"
               onClick={() => setHistoryModalOpen(true)}
               disabled={!activePage}
-              className="cx-header-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+              className="cx-header-btn inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 min-h-[38px] min-w-[38px] sm:min-w-0"
               title="View page revision history"
+              aria-label="View page revision history"
             >
-              <History className="w-3.5 h-3.5" />
+              <History className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
               <span className="hidden sm:inline">History</span>
             </button>
 
             <button
               type="button"
               onClick={() => setAiPanelOpen((v) => !v)}
-              className={`cx-header-btn inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
+              className={`cx-header-btn inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px] min-w-[38px] sm:min-w-0 ${
                 aiPanelOpen
                   ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
                   : 'bg-[#1a73e8] hover:bg-[#155ec2] text-white'
               }`}
+              title="Toggle AI Co-Writer"
+              aria-label="Toggle AI Co-Writer"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>AI Co-Writer</span>
+              <Sparkles className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <span className="hidden sm:inline">AI Co-Writer</span>
             </button>
           </div>
         </header>

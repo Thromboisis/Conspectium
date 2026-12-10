@@ -132,11 +132,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
         type="button"
         onClick={handleInstallClick}
         disabled={installing}
-        className="cx-header-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[38px] disabled:opacity-60"
+        className="cx-header-btn inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[38px] min-w-[38px] sm:min-w-0 disabled:opacity-60"
         title="Install Conspectium as an app on this device"
         aria-label="Install Conspectium app"
       >
-        <Download className="w-3.5 h-3.5" />
+        <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
         <span className="hidden sm:inline">{installing ? 'Installing…' : 'Install App'}</span>
       </button>
     );
@@ -148,11 +148,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="cx-header-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+          className="cx-header-btn inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[38px] min-w-[38px] sm:min-w-0"
           title="Install Conspectium on iPhone or iPad"
           aria-label="Install Conspectium on iOS"
         >
-          <Download className="w-3.5 h-3.5" />
+          <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
           <span className="hidden sm:inline">Install</span>
         </button>
 
