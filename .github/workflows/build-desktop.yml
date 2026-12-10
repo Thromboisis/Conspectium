@@ -113,9 +113,6 @@ jobs:
           - os: ubuntu-latest
             platform: linux
 
-    env:
-      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -135,6 +132,8 @@ jobs:
 
       - name: Install dependencies
         shell: bash
+        env:
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
         run: |
           for attempt in 1 2 3; do
             echo "npm install attempt $attempt/3..."
@@ -177,6 +176,7 @@ jobs:
         shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
         run: |
           for attempt in 1 2 3; do
             echo "Packaging desktop installer attempt $attempt/3..."
