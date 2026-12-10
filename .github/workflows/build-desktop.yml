@@ -113,6 +113,9 @@ jobs:
           - os: ubuntu-latest
             platform: linux
 
+    env:
+      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -122,8 +125,41 @@ jobs:
         with:
           node-version: 24
 
+      - name: Cache Electron binary
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/electron-cache
+          key: electron-cache-${{ runner.os }}-${{ hashFiles('package.json') }}
+          restore-keys: |
+            electron-cache-${{ runner.os }}-
+
       - name: Install dependencies
-        run: npm install
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            echo "npm install attempt $attempt/3..."
+            if ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=60000; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "::error::npm install failed after 3 attempts."
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+
+          for attempt in 1 2 3 4 5; do
+            echo "Electron binary install attempt $attempt/5..."
+            if node node_modules/electron/install.js; then
+              exit 0
+            fi
+            rm -rf node_modules/electron/dist node_modules/electron/path.txt || true
+            if [[ "$attempt" -eq 5 ]]; then
+              echo "::error::Electron binary download failed after 5 attempts."
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
 
       - name: Sync VERSION and package.json before packaging
         shell: bash
@@ -138,9 +174,21 @@ jobs:
         run: npm run build:desktop
 
       - name: Package desktop installer
+        shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npx electron-builder --${{ matrix.platform }} --publish never
+        run: |
+          for attempt in 1 2 3; do
+            echo "Packaging desktop installer attempt $attempt/3..."
+            if npx electron-builder --${{ matrix.platform }} --publish never; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "::error::electron-builder failed after 3 attempts."
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v7
