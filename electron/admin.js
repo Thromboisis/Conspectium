@@ -620,6 +620,43 @@
     }
   });
 
+  $('refreshAiModelsBtn').addEventListener('click', async () => {
+    const btn = $('refreshAiModelsBtn');
+    const selectEl = $('defaultAiModelSelect');
+    const prevLabel = btn.textContent;
+    btn.disabled = true;
+    if (selectEl) selectEl.disabled = true;
+    btn.textContent = 'Refreshing…';
+    try {
+      const res = await api.refreshAiModels();
+      if (res?.payload) renderPayload(res.payload);
+      if (res?.ok) {
+        const count = Number(res.count || 0);
+        showNotice(
+          $('envNotice'),
+          `Loaded ${count} available ${count === 1 ? 'model' : 'models'} from your AI provider.`,
+          true
+        );
+      } else {
+        showNotice(
+          $('envNotice'),
+          res?.error || 'Unable to refresh available AI models.',
+          false
+        );
+      }
+    } catch (err) {
+      showNotice(
+        $('envNotice'),
+        err instanceof Error ? err.message : 'Unable to refresh available AI models.',
+        false
+      );
+    } finally {
+      btn.textContent = prevLabel;
+      btn.disabled = false;
+      if (selectEl) selectEl.disabled = false;
+    }
+  });
+
   $('prefAllowExternalAccess').addEventListener('change', async (e) => {
     const checkbox = e.target;
     const allow = Boolean(checkbox.checked);

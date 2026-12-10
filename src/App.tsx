@@ -672,7 +672,10 @@ export default function App() {
     setNavState(initialPageId ? { stack: [initialPageId], index: 0 } : { stack: [], index: -1 });
   }, []);
 
-  const validPageIdSet = useMemo(() => new Set(pages.map((p) => p.id)), [pages]);
+  const validPageIdSet = useMemo(
+    () => new Set((Array.isArray(pages) ? pages : []).map((p) => p.id)),
+    [pages]
+  );
 
   const prevHistoryPage = useMemo(() => {
     for (let i = navState.index - 1; i >= 0; i--) {
@@ -753,24 +756,26 @@ export default function App() {
 
   const applyLoadedWorkspace = useCallback(
     (ws: LoadedWorkspacePayload) => {
-      setHasActiveProject(ws.hasActiveProject);
-      setProjectKey(ws.projectKey || '');
-      if (Array.isArray(ws.customThemes)) setServerCustomThemes(ws.customThemes);
-      if (Array.isArray(ws.savedColors)) {
+      const safePages = Array.isArray(ws?.pages) ? ws.pages : [];
+      const active = Boolean(ws?.hasActiveProject);
+      setHasActiveProject(active);
+      setProjectKey(ws?.projectKey || '');
+      if (Array.isArray(ws?.customThemes)) setServerCustomThemes(ws.customThemes);
+      if (Array.isArray(ws?.savedColors)) {
         const cleanColors = sanitizeSavedColorList(ws.savedColors);
         setSavedColors(cleanColors);
         persistSavedColorsLocal(cleanColors);
       }
-      if (typeof ws.defaultTheme === 'string' && ws.defaultTheme.trim()) {
+      if (typeof ws?.defaultTheme === 'string' && ws.defaultTheme.trim()) {
         setServerDefaultTheme(ws.defaultTheme.trim());
       }
-      setProfile(ws.profile);
-      setPages(ws.pages);
-      setSnippets(Array.isArray(ws.snippets) ? ws.snippets : []);
-      setAiInfo(ws.ai);
-      if (ws.hasActiveProject) {
-        const preferred = ws.pages.find((p) => p.id === 'page-major-factions');
-        const initialId = preferred?.id || ws.pages[0]?.id || null;
+      setProfile(ws?.profile ?? null);
+      setPages(safePages);
+      setSnippets(Array.isArray(ws?.snippets) ? ws.snippets : []);
+      if (ws?.ai) setAiInfo(ws.ai);
+      if (active) {
+        const preferred = safePages.find((p) => p.id === 'page-major-factions');
+        const initialId = preferred?.id || safePages[0]?.id || null;
         resetNavHistory(initialId);
       } else {
         resetNavHistory(null);
@@ -792,18 +797,18 @@ export default function App() {
       try {
         const cfg = await fetchServerConfig();
         if (cancelled) return;
-        setPasswordProtected(cfg.passwordProtected);
-        if (Array.isArray(cfg.customThemes)) setServerCustomThemes(cfg.customThemes);
-        if (Array.isArray(cfg.savedColors)) {
+        setPasswordProtected(Boolean(cfg?.passwordProtected));
+        if (Array.isArray(cfg?.customThemes)) setServerCustomThemes(cfg.customThemes);
+        if (Array.isArray(cfg?.savedColors)) {
           const cleanColors = sanitizeSavedColorList(cfg.savedColors);
           setSavedColors(cleanColors);
           persistSavedColorsLocal(cleanColors);
         }
-        if (typeof cfg.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
+        if (typeof cfg?.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
           setServerDefaultTheme(cfg.defaultTheme.trim());
         }
-        setAiInfo(cfg.ai);
-        if (cfg.passwordProtected && !cfg.authenticated) {
+        if (cfg?.ai) setAiInfo(cfg.ai);
+        if (cfg?.passwordProtected && !cfg?.authenticated) {
           setBootState('locked');
           return;
         }
@@ -826,18 +831,20 @@ export default function App() {
     const onFocus = () => {
       void fetchServerConfig()
         .then((cfg) => {
-          setAiInfo(cfg.ai);
-          setPasswordProtected(cfg.passwordProtected);
-          if (Array.isArray(cfg.customThemes)) setServerCustomThemes(cfg.customThemes);
-          if (Array.isArray(cfg.savedColors)) {
+          if (cfg?.ai) setAiInfo(cfg.ai);
+          if (typeof cfg?.passwordProtected === 'boolean') {
+            setPasswordProtected(cfg.passwordProtected);
+          }
+          if (Array.isArray(cfg?.customThemes)) setServerCustomThemes(cfg.customThemes);
+          if (Array.isArray(cfg?.savedColors)) {
             const cleanColors = sanitizeSavedColorList(cfg.savedColors);
             setSavedColors(cleanColors);
             persistSavedColorsLocal(cleanColors);
           }
-          if (typeof cfg.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
+          if (typeof cfg?.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
             setServerDefaultTheme(cfg.defaultTheme.trim());
           }
-          if (typeof cfg.defaultStyleSetId === 'string' && cfg.defaultStyleSetId.trim()) {
+          if (typeof cfg?.defaultStyleSetId === 'string' && cfg.defaultStyleSetId.trim()) {
             const nextDefaultStyleId = cfg.defaultStyleSetId.trim();
             setProfile((prev) =>
               prev && prev.defaultStyleSetId !== nextDefaultStyleId
@@ -846,8 +853,9 @@ export default function App() {
             );
           }
           if (
-            cfg.hasActiveProject !== hasActiveProject ||
-            (cfg.projectKey !== undefined && cfg.projectKey !== projectKey)
+            (typeof cfg?.hasActiveProject === 'boolean' &&
+              cfg.hasActiveProject !== hasActiveProject) ||
+            (typeof cfg?.projectKey === 'string' && cfg.projectKey !== projectKey)
           ) {
             void hydrateWorkspace();
           }

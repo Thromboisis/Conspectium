@@ -209,6 +209,7 @@ export interface CodexiaServerHandle {
   deleteCustomTheme: (themeId: string) => CodexiaServerStatus;
   setDefaultPageStyle: (styleSetId: string) => CodexiaServerStatus;
   setDefaultAiModel: (model: string) => CodexiaServerStatus;
+  refreshAiModels: () => Promise<{ status: CodexiaServerStatus; count: number }>;
   setAllowExternalAccess: (allow: boolean) => Promise<CodexiaServerStatus>;
 }
 
@@ -1350,6 +1351,18 @@ export async function startCodexiaServer(
     return getStatus();
   };
 
+  const refreshAiModelsHandle = async (): Promise<{
+    status: CodexiaServerStatus;
+    count: number;
+  }> => {
+    reloadEnvFileIfChanged(true);
+    const result = await refreshAvailableAiModels();
+    return {
+      status: getStatus(),
+      count: result.count,
+    };
+  };
+
   const closeCurrentHttpServer = (): Promise<void> =>
     new Promise((resolve) => {
       collabServer.closeAllConnections();
@@ -1441,6 +1454,7 @@ export async function startCodexiaServer(
     deleteCustomTheme: deleteCustomThemeHandle,
     setDefaultPageStyle: updateDefaultPageStyleHandle,
     setDefaultAiModel: updateDefaultAiModelHandle,
+    refreshAiModels: refreshAiModelsHandle,
     setAllowExternalAccess: setAllowExternalAccessHandle,
   };
 }

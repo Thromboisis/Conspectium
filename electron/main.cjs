@@ -1070,6 +1070,23 @@ app.whenReady().then(async () => {
     return buildPanelPayload();
   });
 
+  ipcMain.handle('codexia-admin:refresh-ai-models', async () => {
+    try {
+      const result = await serverHandle?.refreshAiModels();
+      return {
+        ok: true,
+        count: result?.count ?? 0,
+        payload: buildPanelPayload(),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to refresh available AI models.',
+        payload: buildPanelPayload(),
+      };
+    }
+  });
+
   ipcMain.handle('codexia-admin:update-prefs', async (_event, partial) => {
     if (partial && typeof partial === 'object') {
       const safe = {};

@@ -41,9 +41,17 @@ async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T>
       ...(options.headers || {}),
     },
   });
-  const data = (await response.json().catch(() => ({}))) as T & { error?: string };
+  let data: (T & { error?: string }) | null = null;
+  try {
+    data = (await response.json()) as T & { error?: string };
+  } catch {
+    data = null;
+  }
   if (!response.ok) {
-    throw new Error(data.error || `Request failed (${response.status})`);
+    throw new Error(data?.error || `Request failed (${response.status})`);
+  }
+  if (!data || typeof data !== 'object') {
+    throw new Error('Server returned an unexpected response while reconnecting.');
   }
   return data;
 }
