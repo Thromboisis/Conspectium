@@ -392,6 +392,13 @@ export interface LoreIndexStatus {
   updatedAt: number;
 }
 
+export interface AiTokenUsage {
+  promptTokens?: number;
+  outputTokens?: number;
+  thoughtsTokens?: number;
+  totalTokens: number;
+}
+
 export interface AiModelOption {
   id: string;
   label: string;
@@ -405,6 +412,8 @@ export interface ActiveAiConfigInfo {
   endpointHost: string;
   configured: boolean;
   availableModels: AiModelOption[];
+  modelsSource?: 'live' | 'preset';
+  modelsRefreshedAt?: number;
 }
 
 export interface ServerConfigInfo {
@@ -437,6 +446,7 @@ export interface ChatMessage {
   pendingLookup?: PendingLookupRequest;
   lookupReason?: string;
   autoFetchedCount?: number;
+  tokenUsage?: AiTokenUsage;
 }
 
 export interface InlineDiffPreview {
@@ -447,6 +457,7 @@ export interface InlineDiffPreview {
   from: number;
   to: number;
   matchedSources?: ContextualSourceMatch[];
+  tokenUsage?: AiTokenUsage;
 }
 
 export interface AiChatSession {
@@ -471,6 +482,7 @@ export interface AiInlineHistoryEntry {
   rewrittenMarkdown: string;
   model: string;
   providerLabel: string;
+  tokenUsage?: AiTokenUsage;
   createdAt: number;
 }
 

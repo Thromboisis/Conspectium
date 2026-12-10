@@ -22,10 +22,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  combineClientTokenUsage,
   deleteAiChatSessionRemote,
   deleteAiInlineHistoryEntryRemote,
   fetchAiHistory,
   fetchLoreIndexStatus,
+  formatTokenUsage,
   refreshAiLoreIndex,
   saveAiChatSessionRemote,
   sendAiChat,
@@ -61,6 +63,7 @@ interface GeminiPanelProps {
   aiInfo: ActiveAiConfigInfo | null;
   selectedModel: string | null;
   onChangeModel: (model: string | null) => void;
+  onRefreshModels?: () => Promise<{ count: number }>;
   useFullWikiContext: boolean;
   onToggleFullWikiContext: (val: boolean) => void;
   pinnedContextPageIds: string[];
@@ -115,6 +118,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   aiInfo,
   selectedModel,
   onChangeModel,
+  onRefreshModels,
   useFullWikiContext,
   onToggleFullWikiContext,
   pinnedContextPageIds,
@@ -165,6 +169,13 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   const [indexStatus, setIndexStatus] = useState<LoreIndexStatus | null>(null);
   const [indexingBusy, setIndexingBusy] = useState(false);
   const [indexNotice, setIndexNotice] = useState<string | null>(null);
+
+  // Live Model List Refresh state
+  const [modelsRefreshing, setModelsRefreshing] = useState(false);
+  const [modelsRefreshFeedback, setModelsRefreshFeedback] = useState<{
+    kind: 'ok' | 'error';
+    text: string;
+  } | null>(null);
 
   const [creatingForMsgId, setCreatingForMsgId] = useState<string | null>(null);
   const [newPageTitle, setNewPageTitle] = useState('');
@@ -342,6 +353,29 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     });
   }, [inlineEntries, currentPage, filterCurrentPageOnly, historySearch]);
 
+  const handleRefreshModels = async () => {
+    if (!onRefreshModels || modelsRefreshing) return;
+    setModelsRefreshing(true);
+    setModelsRefreshFeedback(null);
+    try {
+      const res = await onRefreshModels();
+      setModelsRefreshFeedback({
+        kind: 'ok',
+        text: `Loaded ${res.count} available ${res.count === 1 ? 'model' : 'models'} from your API key.`,
+      });
+      setTimeout(() => {
+        setModelsRefreshFeedback((curr) => (curr?.kind === 'ok' ? null : curr));
+      }, 4500);
+    } catch (err) {
+      setModelsRefreshFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Unable to refresh models right now.',
+      });
+    } finally {
+      setModelsRefreshing(false);
+    }
+  };
+
   const handleRefreshAiSummaries = async () => {
     if (indexingBusy) return;
     setIndexingBusy(true);
@@ -402,6 +436,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           estimatedCharsSent: result.estimatedCharsSent,
           fullWikiChars: result.fullWikiChars,
           pendingLookup: result.lookupRequest,
+          tokenUsage: result.tokenUsage,
         };
         setMessages([...history, approvalMsg]);
       } else {
@@ -417,6 +452,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           fullWikiChars: result.fullWikiChars,
           lookupReason: result.lookupReason,
           autoFetchedCount: result.autoFetchedCount,
+          tokenUsage: result.tokenUsage,
         };
         const updatedMessages = [...history, assistantMsg];
         setMessages(updatedMessages);
@@ -504,6 +540,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         estimatedCharsSent: result.estimatedCharsSent,
         fullWikiChars: result.fullWikiChars,
         lookupReason: skipLookup ? undefined : pendingMsg.pendingLookup.reason,
+        tokenUsage: combineClientTokenUsage(pendingMsg.tokenUsage, result.tokenUsage),
       };
 
       const updatedMessages = [...historyWithoutPending, finalMsg];
@@ -945,6 +982,17 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                                 </span>
                               </>
                             )}
+                            {entry.tokenUsage && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className="font-mono"
+                                  title={formatTokenUsage(entry.tokenUsage)}
+                                >
+                                  {entry.tokenUsage.totalTokens.toLocaleString()} tok
+                                </span>
+                              </>
+                            )}
                           </div>
                         </button>
                         <div className="flex items-center gap-0.5 shrink-0">
@@ -1067,25 +1115,53 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                   <Cpu className="w-3.5 h-3.5 text-[#1a73e8] dark:text-blue-400 shrink-0" />
                   <span>Model</span>
                 </label>
-                <select
-                  id="ai-cowriter-model-select"
-                  value={validSelectedModel || ''}
-                  onChange={(e) => onChangeModel(e.target.value ? e.target.value : null)}
-                  className="min-w-0 max-w-[235px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
-                >
-                  <option value="">Server Default ({defaultModelDisplay})</option>
-                  {availableModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <select
+                    id="ai-cowriter-model-select"
+                    value={validSelectedModel || ''}
+                    onChange={(e) => onChangeModel(e.target.value ? e.target.value : null)}
+                    disabled={modelsRefreshing}
+                    className="min-w-0 max-w-[205px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+                  >
+                    <option value="">Server Default ({defaultModelDisplay})</option>
+                    {availableModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                  {onRefreshModels && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshModels()}
+                      disabled={modelsRefreshing}
+                      title="Refresh available models from your AI provider API key"
+                      aria-label="Refresh available AI models"
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] text-slate-600 dark:text-slate-300 hover:border-[#1a73e8] hover:text-[#1a73e8] dark:hover:text-blue-400 disabled:opacity-50 transition-colors shrink-0"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${modelsRefreshing ? 'animate-spin' : ''}`}
+                      />
+                    </button>
+                  )}
+                </div>
               </div>
               {activeModelOption?.description && (
                 <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug">
                   {validSelectedModel
                     ? `${activeModelOption.description} · Saved in this browser`
                     : `${activeModelOption.description} · Using server default`}
+                </p>
+              )}
+              {modelsRefreshFeedback && (
+                <p
+                  className={`text-[10.5px] leading-snug ${
+                    modelsRefreshFeedback.kind === 'error'
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {modelsRefreshFeedback.text}
                 </p>
               )}
             </div>
@@ -1359,30 +1435,38 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                         dangerouslySetInnerHTML={{ __html: renderedHtml }}
                       />
 
-                      {/* Full Pages Read / Context Summary */}
-                      {msg.matchedSources && msg.matchedSources.length > 0 && (
+                      {/* Full Pages Read / Token Usage Summary */}
+                      {((msg.matchedSources && msg.matchedSources.length > 0) ||
+                        msg.tokenUsage) && (
                         <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-500 dark:text-slate-400 space-y-1">
-                          <div>
-                            <span className="font-medium text-slate-600 dark:text-slate-300">
-                              {msg.autoFetchedCount
-                                ? `Auto-fetched ${msg.autoFetchedCount} full ${msg.autoFetchedCount === 1 ? 'page' : 'pages'} · `
-                                : ''}
-                              Full text used ({msg.matchedSources.length} of{' '}
-                              {msg.totalPagesInWiki || allPages.length}):{' '}
-                            </span>
-                            {msg.matchedSources.map((src, idx) => (
-                              <React.Fragment key={src.id}>
-                                {idx > 0 && <span aria-hidden="true"> · </span>}
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigatePage(src.id)}
-                                  className="text-[#1a73e8] dark:text-blue-400 hover:underline"
-                                >
-                                  {src.title}
-                                </button>
-                              </React.Fragment>
-                            ))}
-                          </div>
+                          {msg.matchedSources && msg.matchedSources.length > 0 && (
+                            <div>
+                              <span className="font-medium text-slate-600 dark:text-slate-300">
+                                {msg.autoFetchedCount
+                                  ? `Auto-fetched ${msg.autoFetchedCount} full ${msg.autoFetchedCount === 1 ? 'page' : 'pages'} · `
+                                  : ''}
+                                Full text used ({msg.matchedSources.length} of{' '}
+                                {msg.totalPagesInWiki || allPages.length}):{' '}
+                              </span>
+                              {msg.matchedSources.map((src, idx) => (
+                                <React.Fragment key={src.id}>
+                                  {idx > 0 && <span aria-hidden="true"> · </span>}
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigatePage(src.id)}
+                                    className="text-[#1a73e8] dark:text-blue-400 hover:underline"
+                                  >
+                                    {src.title}
+                                  </button>
+                                </React.Fragment>
+                              ))}
+                            </div>
+                          )}
+                          {msg.tokenUsage && (
+                            <div className="font-mono tabular-nums text-[10.5px] text-slate-500 dark:text-slate-400">
+                              Usage: {formatTokenUsage(msg.tokenUsage)}
+                            </div>
+                          )}
                         </div>
                       )}
 

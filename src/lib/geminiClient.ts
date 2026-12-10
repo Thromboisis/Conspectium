@@ -1,8 +1,10 @@
 import { getAuthHeaders } from './storageService';
 import type {
+  ActiveAiConfigInfo,
   AiChatSession,
   AiInlineHistoryEntry,
   AiLookupMode,
+  AiTokenUsage,
   ChatMessage,
   ContextualSourceMatch,
   LoreIndexStatus,
@@ -22,12 +24,14 @@ export interface AiChatResponse {
   model: string;
   lookupReason?: string;
   autoFetchedCount?: number;
+  tokenUsage?: AiTokenUsage;
 }
 
 export interface AiInlineResponse {
   rewrittenMarkdown: string;
   matchedSources: ContextualSourceMatch[];
   historyEntry?: AiInlineHistoryEntry | null;
+  tokenUsage?: AiTokenUsage;
 }
 
 export async function sendAiChat(params: {
@@ -77,6 +81,7 @@ export async function sendAiChat(params: {
       fullWikiChars: data.fullWikiChars || 0,
       providerLabel: data.providerLabel || 'AI Co-Writer',
       model: data.model || '',
+      tokenUsage: data.tokenUsage,
     };
   }
 
@@ -94,6 +99,7 @@ export async function sendAiChat(params: {
     model: data.model || '',
     lookupReason: data.lookupReason,
     autoFetchedCount: data.autoFetchedCount,
+    tokenUsage: data.tokenUsage,
   };
 }
 
@@ -134,6 +140,29 @@ export async function requestAiInlineRewrite(params: {
     rewrittenMarkdown: data.rewrittenMarkdown,
     matchedSources: data.matchedSources || [],
     historyEntry: data.historyEntry || null,
+    tokenUsage: data.tokenUsage,
+  };
+}
+
+export async function refreshAvailableAiModelsRemote(): Promise<{
+  ai: ActiveAiConfigInfo;
+  count: number;
+}> {
+  const response = await fetch('/api/ai/models/refresh', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    ai?: ActiveAiConfigInfo;
+    count?: number;
+    error?: string;
+  };
+  if (!response.ok || !data.ai) {
+    throw new Error(data.error || `Failed to refresh available AI models (${response.status})`);
+  }
+  return {
+    ai: data.ai,
+    count: typeof data.count === 'number' ? data.count : data.ai.availableModels.length,
   };
 }
 
@@ -247,5 +276,46 @@ export async function refreshAiLoreIndex(force = false): Promise<{
   return {
     updatedCount: data.updatedCount || 0,
     status: data.status,
+  };
+}
+
+export function formatTokenUsage(usage?: AiTokenUsage | null): string {
+  if (!usage || typeof usage.totalTokens !== 'number') return '';
+  const total = `${usage.totalTokens.toLocaleString()} ${usage.totalTokens === 1 ? 'token' : 'tokens'}`;
+  const parts: string[] = [];
+  if (typeof usage.promptTokens === 'number') {
+    parts.push(`${usage.promptTokens.toLocaleString()} in`);
+  }
+  if (typeof usage.outputTokens === 'number') {
+    parts.push(`${usage.outputTokens.toLocaleString()} out`);
+  }
+  if (typeof usage.thoughtsTokens === 'number' && usage.thoughtsTokens > 0) {
+    parts.push(`${usage.thoughtsTokens.toLocaleString()} thinking`);
+  }
+  return parts.length > 0 ? `${total} (${parts.join(' · ')})` : total;
+}
+
+export function combineClientTokenUsage(
+  a?: AiTokenUsage,
+  b?: AiTokenUsage
+): AiTokenUsage | undefined {
+  if (!a && !b) return undefined;
+  if (!a) return b;
+  if (!b) return a;
+  const promptTokens =
+    a.promptTokens !== undefined || b.promptTokens !== undefined
+      ? (a.promptTokens || 0) + (b.promptTokens || 0)
+      : undefined;
+  const outputTokens =
+    a.outputTokens !== undefined || b.outputTokens !== undefined
+      ? (a.outputTokens || 0) + (b.outputTokens || 0)
+      : undefined;
+  const thoughtsSum = (a.thoughtsTokens || 0) + (b.thoughtsTokens || 0);
+  const thoughtsTokens = thoughtsSum > 0 ? thoughtsSum : undefined;
+  return {
+    promptTokens,
+    outputTokens,
+    thoughtsTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
   };
 }

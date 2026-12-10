@@ -968,6 +968,36 @@ function getAiInlineDir(dataDir: string): string {
   return path.join(getAiHistoryDir(dataDir), 'inline');
 }
 
+function sanitizeTokenUsage(raw: unknown): ChatMessage['tokenUsage'] {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const totalTokens =
+    typeof obj.totalTokens === 'number' && Number.isFinite(obj.totalTokens) && obj.totalTokens >= 0
+      ? Math.round(obj.totalTokens)
+      : null;
+  if (totalTokens === null) return undefined;
+  const promptTokens =
+    typeof obj.promptTokens === 'number' && Number.isFinite(obj.promptTokens) && obj.promptTokens >= 0
+      ? Math.round(obj.promptTokens)
+      : undefined;
+  const outputTokens =
+    typeof obj.outputTokens === 'number' && Number.isFinite(obj.outputTokens) && obj.outputTokens >= 0
+      ? Math.round(obj.outputTokens)
+      : undefined;
+  const thoughtsTokens =
+    typeof obj.thoughtsTokens === 'number' &&
+    Number.isFinite(obj.thoughtsTokens) &&
+    obj.thoughtsTokens > 0
+      ? Math.round(obj.thoughtsTokens)
+      : undefined;
+  return {
+    promptTokens,
+    outputTokens,
+    thoughtsTokens,
+    totalTokens,
+  };
+}
+
 function sanitizeChatMessageForStorage(raw: unknown): ChatMessage | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -991,6 +1021,7 @@ function sanitizeChatMessageForStorage(raw: unknown): ChatMessage | null {
     fullWikiChars: typeof obj.fullWikiChars === 'number' ? obj.fullWikiChars : undefined,
     lookupReason: typeof obj.lookupReason === 'string' ? obj.lookupReason.slice(0, 500) : undefined,
     autoFetchedCount: typeof obj.autoFetchedCount === 'number' ? obj.autoFetchedCount : undefined,
+    tokenUsage: sanitizeTokenUsage(obj.tokenUsage),
   };
 
   if (Array.isArray(obj.matchedSources)) {
@@ -1007,6 +1038,7 @@ function sanitizeChatMessageForStorage(raw: unknown): ChatMessage | null {
         score: typeof s.score === 'number' ? s.score : 0,
         reason:
           s.reason === 'current-page' ||
+          s.reason === 'pinned-context' ||
           s.reason === 'direct-match' ||
           s.reason === 'linked-neighbor' ||
           s.reason === 'ai-requested'
@@ -1192,6 +1224,7 @@ export function recordAiInlineHistory(input: {
   rewrittenMarkdown: string;
   model: string;
   providerLabel: string;
+  tokenUsage?: ChatMessage['tokenUsage'];
 }): AiInlineHistoryEntry {
   const dataDir = requireActiveDataDir();
   const inlineDir = getAiInlineDir(dataDir);
@@ -1213,6 +1246,7 @@ export function recordAiInlineHistory(input: {
     rewrittenMarkdown: String(input.rewrittenMarkdown || '').slice(0, 100000),
     model: String(input.model || '').trim().slice(0, 120),
     providerLabel: String(input.providerLabel || 'AI Co-Writer').trim().slice(0, 120),
+    tokenUsage: sanitizeTokenUsage(input.tokenUsage),
     createdAt: Date.now(),
   };
 

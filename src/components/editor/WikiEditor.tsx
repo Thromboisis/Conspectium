@@ -106,6 +106,7 @@ import { CustomColorSaveRow, SavedColorSwatches } from '../SavedColorControls';
 import {
   deleteAiInlineHistoryEntryRemote,
   fetchAiHistory,
+  formatTokenUsage,
   requestAiInlineRewrite,
 } from '../../lib/geminiClient';
 import {
@@ -160,6 +161,7 @@ interface WikiEditorProps {
   aiInfo?: ActiveAiConfigInfo | null;
   selectedAiModel?: string | null;
   onChangeAiModel?: (model: string | null) => void;
+  onRefreshAiModels?: () => Promise<{ count: number }>;
   onContentChange: (html: string) => void;
   onNavigatePage: (pageId: string) => void;
   onQuickCreateLinkedPage: (title: string) => Promise<WikiPage | null>;
@@ -341,6 +343,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     aiInfo,
     selectedAiModel,
     onChangeAiModel,
+    onRefreshAiModels,
     onContentChange,
     onNavigatePage,
     onQuickCreateLinkedPage,
@@ -431,6 +434,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [lastFailedInlinePrompt, setLastFailedInlinePrompt] = useState<string | null>(null);
   const [diffPreview, setDiffPreview] = useState<InlineDiffPreview | null>(null);
+  const [inlineModelsRefreshing, setInlineModelsRefreshing] = useState(false);
 
   // Inline Ask AI history browser state
   const [inlineHistoryOpen, setInlineHistoryOpen] = useState(false);
@@ -1306,6 +1310,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         from: inlineSelectionRange.from,
         to: inlineSelectionRange.to,
         matchedSources: result.matchedSources,
+        tokenUsage: result.tokenUsage,
       });
     } catch (err) {
       setInlineError(err instanceof Error ? err.message : 'Failed to reach AI provider.');
@@ -2863,24 +2868,54 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                   <span>History</span>
                 </button>
                 {availableAiModels.length > 0 && onChangeAiModel && (
-                  <label className="inline-flex items-center gap-1.5 text-xs cx-muted min-w-0 max-w-full">
-                    <Cpu className="w-3.5 h-3.5 text-[var(--cx-accent)] shrink-0" />
-                    <span className="sr-only">AI Model</span>
-                    <select
-                      value={validSelectedAiModel || ''}
-                      onChange={(e) => onChangeAiModel(e.target.value ? e.target.value : null)}
-                      disabled={inlineLoading}
-                      aria-label="Select AI model for inline co-writer"
-                      className="max-w-[180px] sm:max-w-[210px] px-2 py-1 text-xs font-medium rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
-                    >
-                      <option value="">Server Default ({defaultAiModelDisplay})</option>
-                      {availableAiModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <div className="inline-flex items-center gap-1 min-w-0 max-w-full">
+                    <label className="inline-flex items-center gap-1.5 text-xs cx-muted min-w-0 max-w-full">
+                      <Cpu className="w-3.5 h-3.5 text-[var(--cx-accent)] shrink-0" />
+                      <span className="sr-only">AI Model</span>
+                      <select
+                        value={validSelectedAiModel || ''}
+                        onChange={(e) => onChangeAiModel(e.target.value ? e.target.value : null)}
+                        disabled={inlineLoading || inlineModelsRefreshing}
+                        aria-label="Select AI model for inline co-writer"
+                        className="max-w-[165px] sm:max-w-[200px] px-2 py-1 text-xs font-medium rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                      >
+                        <option value="">Server Default ({defaultAiModelDisplay})</option>
+                        {availableAiModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {onRefreshAiModels && (
+                      <button
+                        type="button"
+                        disabled={inlineLoading || inlineModelsRefreshing}
+                        onClick={async () => {
+                          setInlineModelsRefreshing(true);
+                          setInlineError(null);
+                          try {
+                            await onRefreshAiModels();
+                          } catch (err) {
+                            setInlineError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Unable to refresh available models.'
+                            );
+                          } finally {
+                            setInlineModelsRefreshing(false);
+                          }
+                        }}
+                        title="Refresh available models from your AI provider API key"
+                        aria-label="Refresh available AI models"
+                        className="p-1.5 rounded-lg border cx-border cx-canvas cx-muted hover:text-[var(--cx-accent)] hover:border-[var(--cx-accent)] disabled:opacity-50 transition-colors shrink-0"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${inlineModelsRefreshing ? 'animate-spin' : ''}`}
+                        />
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -2970,6 +3005,17 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                                   <>
                                     <span aria-hidden="true">·</span>
                                     <span className="font-mono">{entry.model}</span>
+                                  </>
+                                )}
+                                {entry.tokenUsage && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span
+                                      className="font-mono"
+                                      title={formatTokenUsage(entry.tokenUsage)}
+                                    >
+                                      {entry.tokenUsage.totalTokens.toLocaleString()} tok
+                                    </span>
                                   </>
                                 )}
                               </div>
@@ -3236,12 +3282,24 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                   </div>
                 </div>
 
-                {diffPreview.matchedSources && diffPreview.matchedSources.length > 0 && (
-                  <div className="text-[11px] cx-muted">
-                    Context used:{' '}
-                    {diffPreview.matchedSources
-                      .map((s) => (s.reason === 'pinned-context' ? `${s.title} (pinned)` : s.title))
-                      .join(' · ')}
+                {((diffPreview.matchedSources && diffPreview.matchedSources.length > 0) ||
+                  diffPreview.tokenUsage) && (
+                  <div className="space-y-0.5 text-[11px] cx-muted">
+                    {diffPreview.matchedSources && diffPreview.matchedSources.length > 0 && (
+                      <div>
+                        Context used:{' '}
+                        {diffPreview.matchedSources
+                          .map((s) =>
+                            s.reason === 'pinned-context' ? `${s.title} (pinned)` : s.title
+                          )
+                          .join(' · ')}
+                      </div>
+                    )}
+                    {diffPreview.tokenUsage && (
+                      <div className="font-mono tabular-nums text-[10.5px]">
+                        Usage: {formatTokenUsage(diffPreview.tokenUsage)}
+                      </div>
+                    )}
                   </div>
                 )}
 

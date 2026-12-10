@@ -8,9 +8,11 @@ import { fileURLToPath } from 'url';
 import type { CustomThemeDefinition, ThemeId } from './src/types/wiki';
 import { DEFAULT_STYLE_SET_ID, getAllStyleSets } from './src/lib/pageStyleUtils';
 import {
+  combineTokenUsage,
   formatAiError,
-  generateAiCompletion,
+  generateAiCompletionWithUsage,
   getActiveAiInfo,
+  refreshAvailableAiModels,
   sanitizeModelId,
   type AiChatTurn,
 } from './server/aiProvider';
@@ -879,11 +881,12 @@ export async function startCodexiaServer(
         strictSummaryOnly: Boolean(skipLookup),
       });
 
-      const firstReply = await generateAiCompletion({
+      const firstResult = await generateAiCompletionWithUsage({
         systemInstruction,
         messages: trimmedMessages,
         model: effectiveModel,
       });
+      const firstReply = firstResult.text;
 
       if (allowPass1Lookup) {
         const rawLookupRequest = parseAiLookupRequest({
@@ -912,6 +915,7 @@ export async function startCodexiaServer(
               fullWikiChars: retrieval.fullWikiChars,
               providerLabel: aiInfo.providerLabel,
               model: effectiveModel,
+              tokenUsage: firstResult.usage,
             });
             return;
           }
@@ -931,7 +935,7 @@ export async function startCodexiaServer(
             useFullWikiContext: true,
             allowLookupProtocol: false,
           });
-          const finalReply = await generateAiCompletion({
+          const finalResult = await generateAiCompletionWithUsage({
             systemInstruction: pass2System,
             messages: trimmedMessages,
             model: effectiveModel,
@@ -939,7 +943,7 @@ export async function startCodexiaServer(
 
           res.json({
             status: 'final',
-            reply: finalReply,
+            reply: finalResult.text,
             matchedSources: pass2Retrieval.matchedSources,
             totalPagesInWiki: pass2Retrieval.totalPagesInWiki,
             estimatedCharsSent: retrieval.estimatedCharsSent + pass2Retrieval.estimatedCharsSent,
@@ -948,6 +952,7 @@ export async function startCodexiaServer(
             model: effectiveModel,
             lookupReason: lookupRequest.reason,
             autoFetchedCount: requestedIds.length,
+            tokenUsage: combineTokenUsage(firstResult.usage, finalResult.usage),
           });
           return;
         }
@@ -967,6 +972,7 @@ export async function startCodexiaServer(
         fullWikiChars: retrieval.fullWikiChars,
         providerLabel: aiInfo.providerLabel,
         model: effectiveModel,
+        tokenUsage: firstResult.usage,
       });
     } catch (err) {
       const formatted = formatAiError(err);
@@ -1078,11 +1084,12 @@ export async function startCodexiaServer(
       const aiInfo = getActiveAiInfo();
       const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;
 
-      const rewrittenMarkdown = await generateAiCompletion({
+      const inlineResult = await generateAiCompletionWithUsage({
         systemInstruction,
         messages: [{ role: 'user', content: prompt }],
         model: effectiveModel,
       });
+      const rewrittenMarkdown = inlineResult.text;
 
       let historyEntry = null;
       try {
@@ -1095,6 +1102,7 @@ export async function startCodexiaServer(
           rewrittenMarkdown,
           model: effectiveModel,
           providerLabel: aiInfo.providerLabel,
+          tokenUsage: inlineResult.usage,
         });
       } catch {
         // Non-fatal: logging failure should never block returning the AI output
@@ -1104,6 +1112,7 @@ export async function startCodexiaServer(
         rewrittenMarkdown,
         matchedSources: retrieval.matchedSources,
         historyEntry,
+        tokenUsage: inlineResult.usage,
       });
     } catch (err) {
       const formatted = formatAiError(err);
@@ -1115,6 +1124,17 @@ export async function startCodexiaServer(
   app.post('/api/ai/inline', requireAppAuth, handleAiInline);
   app.post('/api/gemini/chat', requireAppAuth, handleAiChat);
   app.post('/api/gemini/inline', requireAppAuth, handleAiInline);
+
+  app.post('/api/ai/models/refresh', requireAppAuth, async (_req, res) => {
+    try {
+      reloadEnvFileIfChanged(true);
+      const result = await refreshAvailableAiModels();
+      res.json(result);
+    } catch (err) {
+      const formatted = formatAiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
 
   // Persistent AI Co-Writer History endpoints (Sidebar chat threads & Inline Ask AI logs)
   app.get('/api/ai/history', requireAppAuth, (req, res) => {

@@ -38,6 +38,7 @@ import {
   type CollaboratorPresence,
   type WorkspaceSocketEvent,
 } from './lib/collabClient';
+import { refreshAvailableAiModelsRemote } from './lib/geminiClient';
 import {
   extractLinkedPageIds,
   extractPlainText,
@@ -624,6 +625,12 @@ export default function App() {
     } catch {
       // ignore
     }
+  }, []);
+
+  const handleRefreshAiModels = useCallback(async (): Promise<{ count: number }> => {
+    const result = await refreshAvailableAiModelsRemote();
+    setAiInfo(result.ai);
+    return { count: result.count };
   }, []);
 
   useEffect(() => {
@@ -1838,6 +1845,7 @@ export default function App() {
                   aiInfo={aiInfo}
                   selectedAiModel={selectedAiModel}
                   onChangeAiModel={handleChangeAiModel}
+                  onRefreshAiModels={handleRefreshAiModels}
                   onContentChange={handleContentChange}
                   onNavigatePage={navigateToPage}
                   onQuickCreateLinkedPage={async (title) => {
@@ -1894,6 +1902,7 @@ export default function App() {
         aiInfo={aiInfo}
         selectedModel={selectedAiModel}
         onChangeModel={handleChangeAiModel}
+        onRefreshModels={handleRefreshAiModels}
         useFullWikiContext={useFullWikiContext}
         onToggleFullWikiContext={setUseFullWikiContext}
         pinnedContextPageIds={pinnedContextPageIds}
