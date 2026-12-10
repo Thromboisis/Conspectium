@@ -29,6 +29,7 @@ import {
 } from './server/envReload';
 import { refreshAiLoreSummaries, syncLocalLoreIndex } from './server/summaryIndex';
 import {
+  clearAiTokenUsageLog,
   createNewProject,
   createPage,
   createRevision,
@@ -40,6 +41,7 @@ import {
   deleteSnippet,
   deployExampleProject,
   getActiveDataDir,
+  getAiTokenUsageSummary,
   getPage,
   getServerCustomThemes,
   getServerDefaultTheme,
@@ -53,6 +55,7 @@ import {
   loadWorkspace,
   openExistingProject,
   recordAiInlineHistory,
+  recordAiTokenUsage,
   reorderPages,
   resolveMediaFilePath,
   saveAiChatSession,
@@ -326,6 +329,7 @@ export async function startCodexiaServer(
       res.json({
         ...data,
         snippets: data.hasActiveProject ? listSnippets() : [],
+        tokenUsage: data.hasActiveProject ? getAiTokenUsageSummary() : undefined,
         projectKey: getProjectKey(getActiveDataDir()),
         dataDir: '',
         dataDirLocked: true,
@@ -744,7 +748,32 @@ export async function startCodexiaServer(
         force: Boolean(force),
         dataDir: loaded.dataDir,
       });
-      res.json(result);
+      let tokenUsageSummary = undefined;
+      if (result.tokenUsage && result.tokenUsage.totalTokens > 0) {
+        try {
+          const aiInfo = getActiveAiInfo();
+          const recorded = recordAiTokenUsage({
+            source: 'lore-index',
+            model: result.model || aiInfo.model,
+            providerLabel: aiInfo.providerLabel,
+            summary: `Refreshed lore summaries (${result.updatedCount} ${result.updatedCount === 1 ? 'page' : 'pages'})`,
+            usage: result.tokenUsage,
+          });
+          tokenUsageSummary = recorded.summary;
+          collabServer.broadcastWorkspaceEvent({
+            type: 'token-usage:updated',
+            summary: tokenUsageSummary,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
+      res.json({
+        updatedCount: result.updatedCount,
+        status: result.status,
+        tokenUsage: result.tokenUsage,
+        tokenUsageSummary,
+      });
     } catch (err) {
       const formatted = formatAiError(err);
       res.status(formatted.status).json({ error: formatted.message });
@@ -860,6 +889,11 @@ export async function startCodexiaServer(
 
       const aiInfo = getActiveAiInfo();
       const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;
+      const currentPageTitle = currentPageId
+        ? pages.find((p) => p.id === currentPageId)?.title
+        : undefined;
+      const chatPromptSummary =
+        latestUserContent.replace(/\s+/g, ' ').trim().slice(0, 140) || 'Co-Writer chat';
       const hasApprovedSelection = Array.isArray(approvedPageIds) && approvedPageIds.length > 0;
       const otherPagesExist = pages.some((p) => p.id !== currentPageId && !pinnedSet.has(p.id));
       const allowPass1Lookup =
@@ -906,6 +940,27 @@ export async function startCodexiaServer(
         if (lookupRequest && lookupRequest.pages.length > 0) {
           // Ask-First Mode (default): pause and let the author approve/uncheck requested pages
           if (effectiveLookupMode === 'ask-first') {
+            let tokenUsageSummary = undefined;
+            if (firstResult.usage && firstResult.usage.totalTokens > 0) {
+              try {
+                const recorded = recordAiTokenUsage({
+                  source: 'chat-lookup',
+                  model: effectiveModel,
+                  providerLabel: aiInfo.providerLabel,
+                  pageId: currentPageId || null,
+                  pageTitle: currentPageTitle,
+                  summary: `Lore lookup check: ${chatPromptSummary}`,
+                  usage: firstResult.usage,
+                });
+                tokenUsageSummary = recorded.summary;
+                collabServer.broadcastWorkspaceEvent({
+                  type: 'token-usage:updated',
+                  summary: tokenUsageSummary,
+                });
+              } catch {
+                // Non-fatal
+              }
+            }
             res.json({
               status: 'needs_approval',
               reply: '',
@@ -917,6 +972,7 @@ export async function startCodexiaServer(
               providerLabel: aiInfo.providerLabel,
               model: effectiveModel,
               tokenUsage: firstResult.usage,
+              tokenUsageSummary,
             });
             return;
           }
@@ -941,6 +997,28 @@ export async function startCodexiaServer(
             messages: trimmedMessages,
             model: effectiveModel,
           });
+          const combinedUsage = combineTokenUsage(firstResult.usage, finalResult.usage);
+          let tokenUsageSummary = undefined;
+          if (combinedUsage && combinedUsage.totalTokens > 0) {
+            try {
+              const recorded = recordAiTokenUsage({
+                source: 'chat',
+                model: effectiveModel,
+                providerLabel: aiInfo.providerLabel,
+                pageId: currentPageId || null,
+                pageTitle: currentPageTitle,
+                summary: chatPromptSummary,
+                usage: combinedUsage,
+              });
+              tokenUsageSummary = recorded.summary;
+              collabServer.broadcastWorkspaceEvent({
+                type: 'token-usage:updated',
+                summary: tokenUsageSummary,
+              });
+            } catch {
+              // Non-fatal
+            }
+          }
 
           res.json({
             status: 'final',
@@ -953,7 +1031,8 @@ export async function startCodexiaServer(
             model: effectiveModel,
             lookupReason: lookupRequest.reason,
             autoFetchedCount: requestedIds.length,
-            tokenUsage: combineTokenUsage(firstResult.usage, finalResult.usage),
+            tokenUsage: combinedUsage,
+            tokenUsageSummary,
           });
           return;
         }
@@ -963,6 +1042,28 @@ export async function startCodexiaServer(
       const cleanedReply = firstReply
         .replace(/<codexia_lookup>[\s\S]*?<\/codexia_lookup>/gi, '')
         .trim();
+
+      let tokenUsageSummary = undefined;
+      if (firstResult.usage && firstResult.usage.totalTokens > 0) {
+        try {
+          const recorded = recordAiTokenUsage({
+            source: 'chat',
+            model: effectiveModel,
+            providerLabel: aiInfo.providerLabel,
+            pageId: currentPageId || null,
+            pageTitle: currentPageTitle,
+            summary: chatPromptSummary,
+            usage: firstResult.usage,
+          });
+          tokenUsageSummary = recorded.summary;
+          collabServer.broadcastWorkspaceEvent({
+            type: 'token-usage:updated',
+            summary: tokenUsageSummary,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
 
       res.json({
         status: 'final',
@@ -974,6 +1075,7 @@ export async function startCodexiaServer(
         providerLabel: aiInfo.providerLabel,
         model: effectiveModel,
         tokenUsage: firstResult.usage,
+        tokenUsageSummary,
       });
     } catch (err) {
       const formatted = formatAiError(err);
@@ -1109,11 +1211,34 @@ export async function startCodexiaServer(
         // Non-fatal: logging failure should never block returning the AI output
       }
 
+      let tokenUsageSummary = undefined;
+      if (inlineResult.usage && inlineResult.usage.totalTokens > 0) {
+        try {
+          const recorded = recordAiTokenUsage({
+            source: isDraftAtCursor ? 'inline-cursor' : 'inline-selection',
+            model: effectiveModel,
+            providerLabel: aiInfo.providerLabel,
+            pageId: currentPageId || null,
+            pageTitle: currentPageTitle || currentPageObj?.title || 'Untitled Page',
+            summary: instruction.replace(/\s+/g, ' ').trim().slice(0, 140),
+            usage: inlineResult.usage,
+          });
+          tokenUsageSummary = recorded.summary;
+          collabServer.broadcastWorkspaceEvent({
+            type: 'token-usage:updated',
+            summary: tokenUsageSummary,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
+
       res.json({
         rewrittenMarkdown,
         matchedSources: retrieval.matchedSources,
         historyEntry,
         tokenUsage: inlineResult.usage,
+        tokenUsageSummary,
       });
     } catch (err) {
       const formatted = formatAiError(err);
@@ -1134,6 +1259,41 @@ export async function startCodexiaServer(
     } catch (err) {
       const formatted = formatAiError(err);
       res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.get('/api/ai/token-log', requireAppAuth, (_req, res) => {
+    try {
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.json({ summary: getAiTokenUsageSummary() });
+        return;
+      }
+      res.json({ summary: getAiTokenUsageSummary() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load AI token usage log.',
+      });
+    }
+  });
+
+  app.delete('/api/ai/token-log', requireAppAuth, (_req, res) => {
+    try {
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Conspectium project is currently open.' });
+        return;
+      }
+      const summary = clearAiTokenUsageLog();
+      collabServer.broadcastWorkspaceEvent({
+        type: 'token-usage:updated',
+        summary,
+      });
+      res.json({ ok: true, summary });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to clear AI token usage log.',
+      });
     }
   });
 

@@ -5,6 +5,7 @@ import type {
   AiInlineHistoryEntry,
   AiLookupMode,
   AiTokenUsage,
+  AiTokenUsageSummary,
   ChatMessage,
   ContextualSourceMatch,
   LoreIndexStatus,
@@ -25,6 +26,7 @@ export interface AiChatResponse {
   lookupReason?: string;
   autoFetchedCount?: number;
   tokenUsage?: AiTokenUsage;
+  tokenUsageSummary?: AiTokenUsageSummary;
 }
 
 export interface AiInlineResponse {
@@ -32,6 +34,7 @@ export interface AiInlineResponse {
   matchedSources: ContextualSourceMatch[];
   historyEntry?: AiInlineHistoryEntry | null;
   tokenUsage?: AiTokenUsage;
+  tokenUsageSummary?: AiTokenUsageSummary;
 }
 
 export async function sendAiChat(params: {
@@ -82,6 +85,7 @@ export async function sendAiChat(params: {
       providerLabel: data.providerLabel || 'AI Co-Writer',
       model: data.model || '',
       tokenUsage: data.tokenUsage,
+      tokenUsageSummary: data.tokenUsageSummary,
     };
   }
 
@@ -100,6 +104,7 @@ export async function sendAiChat(params: {
     lookupReason: data.lookupReason,
     autoFetchedCount: data.autoFetchedCount,
     tokenUsage: data.tokenUsage,
+    tokenUsageSummary: data.tokenUsageSummary,
   };
 }
 
@@ -141,6 +146,7 @@ export async function requestAiInlineRewrite(params: {
     matchedSources: data.matchedSources || [],
     historyEntry: data.historyEntry || null,
     tokenUsage: data.tokenUsage,
+    tokenUsageSummary: data.tokenUsageSummary,
   };
 }
 
@@ -259,6 +265,8 @@ export async function fetchLoreIndexStatus(): Promise<LoreIndexStatus> {
 export async function refreshAiLoreIndex(force = false): Promise<{
   updatedCount: number;
   status: LoreIndexStatus;
+  tokenUsage?: AiTokenUsage;
+  tokenUsageSummary?: AiTokenUsageSummary;
 }> {
   const response = await fetch('/api/index/refresh', {
     method: 'POST',
@@ -268,6 +276,8 @@ export async function refreshAiLoreIndex(force = false): Promise<{
   const data = (await response.json().catch(() => ({}))) as {
     updatedCount?: number;
     status?: LoreIndexStatus;
+    tokenUsage?: AiTokenUsage;
+    tokenUsageSummary?: AiTokenUsageSummary;
     error?: string;
   };
   if (!response.ok || !data.status) {
@@ -276,7 +286,38 @@ export async function refreshAiLoreIndex(force = false): Promise<{
   return {
     updatedCount: data.updatedCount || 0,
     status: data.status,
+    tokenUsage: data.tokenUsage,
+    tokenUsageSummary: data.tokenUsageSummary,
   };
+}
+
+export async function fetchAiTokenLog(): Promise<AiTokenUsageSummary> {
+  const response = await fetch('/api/ai/token-log', {
+    headers: getAuthHeaders(),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    summary?: AiTokenUsageSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.summary) {
+    throw new Error(data.error || `Failed to load AI token usage log (${response.status})`);
+  }
+  return data.summary;
+}
+
+export async function clearAiTokenLog(): Promise<AiTokenUsageSummary> {
+  const response = await fetch('/api/ai/token-log', {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    summary?: AiTokenUsageSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.summary) {
+    throw new Error(data.error || `Failed to clear AI token usage log (${response.status})`);
+  }
+  return data.summary;
 }
 
 export function formatTokenUsage(usage?: AiTokenUsage | null): string {

@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
+  Coins,
   Eye,
   History,
   Menu,
@@ -38,7 +39,12 @@ import {
   type CollaboratorPresence,
   type WorkspaceSocketEvent,
 } from './lib/collabClient';
-import { refreshAvailableAiModelsRemote } from './lib/geminiClient';
+import {
+  clearAiTokenLog,
+  fetchAiTokenLog,
+  refreshAvailableAiModelsRemote,
+} from './lib/geminiClient';
+import { formatCompactTokenCount, formatUsdCost } from './lib/aiPricing';
 import {
   extractLinkedPageIds,
   extractPlainText,
@@ -60,6 +66,7 @@ import {
 import { StyleSetModal } from './components/StyleSetModal';
 import { CollaboratorPresenceBar } from './components/CollaboratorPresenceBar';
 import { ImportPagesModal } from './components/ImportPagesModal';
+import { TokenUsageModal } from './components/TokenUsageModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
@@ -78,6 +85,7 @@ import {
   parseCssColorToHex,
   type ActiveAiConfigInfo,
   type AiLookupMode,
+  type AiTokenUsageSummary,
   type CustomThemeColors,
   type CustomThemeDefinition,
   type PageKind,
@@ -89,6 +97,18 @@ import {
   type WikiSnippet,
   type WorkspaceProfile,
 } from './types/wiki';
+
+const EMPTY_TOKEN_USAGE_SUMMARY: AiTokenUsageSummary = {
+  totalRequests: 0,
+  promptTokens: 0,
+  outputTokens: 0,
+  thoughtsTokens: 0,
+  totalTokens: 0,
+  estimatedCostUsd: 0,
+  hasUnpricedModels: false,
+  byModel: [],
+  entries: [],
+};
 
 const THEME_STORAGE_KEY = 'codexia_theme_v2';
 const UI_DENSITY_STORAGE_KEY = 'codexia_ui_density_v1';
@@ -307,6 +327,11 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [tokenLogModalOpen, setTokenLogModalOpen] = useState(false);
+  const [tokenLogLoading, setTokenLogLoading] = useState(false);
+  const [tokenUsageSummary, setTokenUsageSummary] = useState<AiTokenUsageSummary>(
+    EMPTY_TOKEN_USAGE_SUMMARY
+  );
   const [previewStyleSet, setPreviewStyleSet] = useState<PageStyleSet | null>(null);
 
   const [titleDraft, setTitleDraft] = useState('');
@@ -772,6 +797,7 @@ export default function App() {
       setProfile(ws?.profile ?? null);
       setPages(safePages);
       setSnippets(Array.isArray(ws?.snippets) ? ws.snippets : []);
+      setTokenUsageSummary(ws?.tokenUsage || EMPTY_TOKEN_USAGE_SUMMARY);
       if (ws?.ai) setAiInfo(ws.ai);
       if (active) {
         const preferred = safePages.find((p) => p.id === 'page-major-factions');
@@ -964,6 +990,11 @@ export default function App() {
         return;
       }
 
+      if (event.type === 'token-usage:updated' && event.summary) {
+        setTokenUsageSummary(event.summary);
+        return;
+      }
+
       if (event.type === 'project:switched') {
         void hydrateWorkspace();
       }
@@ -1077,10 +1108,33 @@ export default function App() {
     clearSessionToken();
     setPages([]);
     setSnippets([]);
+    setTokenUsageSummary(EMPTY_TOKEN_USAGE_SUMMARY);
     setProfile(null);
     resetNavHistory(null);
     setBootState('locked');
   };
+
+  const handleRefreshTokenLog = useCallback(async () => {
+    setTokenLogLoading(true);
+    try {
+      const next = await fetchAiTokenLog();
+      setTokenUsageSummary(next);
+    } finally {
+      setTokenLogLoading(false);
+    }
+  }, []);
+
+  const handleOpenTokenLogModal = useCallback(() => {
+    setTokenLogModalOpen(true);
+    void handleRefreshTokenLog().catch(() => {
+      // Keep existing in-memory summary visible if refresh fails
+    });
+  }, [handleRefreshTokenLog]);
+
+  const handleClearTokenLog = useCallback(async () => {
+    const next = await clearAiTokenLog();
+    setTokenUsageSummary(next);
+  }, []);
 
   const handleSaveSnippet = useCallback(
     async (input: { id?: string; name: string; description?: string; contentHtml: string }) => {
@@ -1696,6 +1750,28 @@ export default function App() {
 
             <button
               type="button"
+              onClick={handleOpenTokenLogModal}
+              className="cx-header-btn inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+              title={
+                tokenUsageSummary.totalRequests > 0
+                  ? `AI usage: ${tokenUsageSummary.totalTokens.toLocaleString()} tokens (${formatUsdCost(tokenUsageSummary.estimatedCostUsd)} est.) across ${tokenUsageSummary.totalRequests} ${tokenUsageSummary.totalRequests === 1 ? 'call' : 'calls'}. Click to view log.`
+                  : 'View ongoing AI token usage and estimated cost log'
+              }
+              aria-label="View AI token usage and estimated cost log"
+            >
+              <Coins className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="font-mono tabular-nums">
+                {formatCompactTokenCount(tokenUsageSummary.totalTokens)} tok
+              </span>
+              {tokenUsageSummary.totalRequests > 0 && (
+                <span className="hidden md:inline font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  · {formatUsdCost(tokenUsageSummary.estimatedCostUsd, { compact: true })}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setHistoryModalOpen(true)}
               disabled={!activePage}
               className="cx-header-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
@@ -1854,6 +1930,7 @@ export default function App() {
                   selectedAiModel={selectedAiModel}
                   onChangeAiModel={handleChangeAiModel}
                   onRefreshAiModels={handleRefreshAiModels}
+                  onTokenUsageUpdated={setTokenUsageSummary}
                   onContentChange={handleContentChange}
                   onNavigatePage={navigateToPage}
                   onQuickCreateLinkedPage={async (title) => {
@@ -1911,6 +1988,7 @@ export default function App() {
         selectedModel={selectedAiModel}
         onChangeModel={handleChangeAiModel}
         onRefreshModels={handleRefreshAiModels}
+        onTokenUsageUpdated={setTokenUsageSummary}
         useFullWikiContext={useFullWikiContext}
         onToggleFullWikiContext={setUseFullWikiContext}
         pinnedContextPageIds={pinnedContextPageIds}
@@ -2007,6 +2085,15 @@ export default function App() {
             : ''
         }
         onImportPages={handleImportPages}
+      />
+
+      <TokenUsageModal
+        open={tokenLogModalOpen}
+        onClose={() => setTokenLogModalOpen(false)}
+        summary={tokenUsageSummary}
+        loading={tokenLogLoading}
+        onRefresh={handleRefreshTokenLog}
+        onClear={handleClearTokenLog}
       />
 
       <OfflineIndicator />

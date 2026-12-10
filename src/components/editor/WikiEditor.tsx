@@ -134,6 +134,7 @@ import {
   TABLE_CELL_PRESETS,
   type ActiveAiConfigInfo,
   type AiInlineHistoryEntry,
+  type AiTokenUsageSummary,
   type InlineDiffPreview,
   type PageStyleSet,
   type StyleSlotKey,
@@ -162,6 +163,7 @@ interface WikiEditorProps {
   selectedAiModel?: string | null;
   onChangeAiModel?: (model: string | null) => void;
   onRefreshAiModels?: () => Promise<{ count: number }>;
+  onTokenUsageUpdated?: (summary: AiTokenUsageSummary) => void;
   onContentChange: (html: string) => void;
   onNavigatePage: (pageId: string) => void;
   onQuickCreateLinkedPage: (title: string) => Promise<WikiPage | null>;
@@ -344,6 +346,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     selectedAiModel,
     onChangeAiModel,
     onRefreshAiModels,
+    onTokenUsageUpdated,
     onContentChange,
     onNavigatePage,
     onQuickCreateLinkedPage,
@@ -1296,6 +1299,9 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         contextPageIds: pinnedContextPageIds,
         model: effectiveAiModel,
       });
+      if (result.tokenUsageSummary) {
+        onTokenUsageUpdated?.(result.tokenUsageSummary);
+      }
       const headerColor = detectRequestedHeaderColor(promptToRun);
       const rewrittenHtml = markdownToRichHtml(result.rewrittenMarkdown, allPages, headerColor);
       if (result.historyEntry) {

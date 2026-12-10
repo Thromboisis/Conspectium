@@ -399,6 +399,70 @@ export interface AiTokenUsage {
   totalTokens: number;
 }
 
+export type AiTokenUsageSource =
+  | 'chat'
+  | 'chat-lookup'
+  | 'inline-selection'
+  | 'inline-cursor'
+  | 'lore-index';
+
+export type AiPricingSource = 'public-rate' | 'local-free' | 'unlisted';
+
+export interface AiTokenCostEstimate {
+  estimatedCostUsd: number | null;
+  inputCostUsd?: number;
+  outputCostUsd?: number;
+  inputRatePer1M?: number;
+  outputRatePer1M?: number;
+  pricingSource: AiPricingSource;
+  pricingNote?: string;
+}
+
+export interface AiTokenUsageLogEntry {
+  id: string;
+  createdAt: number;
+  source: AiTokenUsageSource;
+  model: string;
+  providerLabel: string;
+  pageId?: string;
+  pageTitle?: string;
+  summary: string;
+  promptTokens: number;
+  outputTokens: number;
+  thoughtsTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number | null;
+  inputRatePer1M?: number;
+  outputRatePer1M?: number;
+  pricingSource: AiPricingSource;
+}
+
+export interface AiTokenUsageModelGroup {
+  model: string;
+  requests: number;
+  promptTokens: number;
+  outputTokens: number;
+  thoughtsTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number | null;
+  inputRatePer1M?: number;
+  outputRatePer1M?: number;
+  pricingSource: AiPricingSource;
+  lastUsedAt: number;
+}
+
+export interface AiTokenUsageSummary {
+  totalRequests: number;
+  promptTokens: number;
+  outputTokens: number;
+  thoughtsTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  hasUnpricedModels: boolean;
+  byModel: AiTokenUsageModelGroup[];
+  entries: AiTokenUsageLogEntry[];
+}
+
 export interface AiModelOption {
   id: string;
   label: string;

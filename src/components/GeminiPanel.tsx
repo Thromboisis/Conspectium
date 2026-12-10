@@ -45,6 +45,7 @@ import type {
   AiChatSession,
   AiInlineHistoryEntry,
   AiLookupMode,
+  AiTokenUsageSummary,
   ChatMessage,
   LoreIndexStatus,
   WikiPage,
@@ -64,6 +65,7 @@ interface GeminiPanelProps {
   selectedModel: string | null;
   onChangeModel: (model: string | null) => void;
   onRefreshModels?: () => Promise<{ count: number }>;
+  onTokenUsageUpdated?: (summary: AiTokenUsageSummary) => void;
   useFullWikiContext: boolean;
   onToggleFullWikiContext: (val: boolean) => void;
   pinnedContextPageIds: string[];
@@ -119,6 +121,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   selectedModel,
   onChangeModel,
   onRefreshModels,
+  onTokenUsageUpdated,
   useFullWikiContext,
   onToggleFullWikiContext,
   pinnedContextPageIds,
@@ -385,6 +388,9 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     try {
       const res = await refreshAiLoreIndex(false);
       setIndexStatus(res.status);
+      if (res.tokenUsageSummary) {
+        onTokenUsageUpdated?.(res.tokenUsageSummary);
+      }
       setIndexNotice(
         res.updatedCount > 0
           ? `AI-summarized ${res.updatedCount} updated ${res.updatedCount === 1 ? 'page' : 'pages'}.`
@@ -420,6 +426,9 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         contextPageIds: pinnedContextPageIds,
         model: effectiveModel || undefined,
       });
+      if (result.tokenUsageSummary) {
+        onTokenUsageUpdated?.(result.tokenUsageSummary);
+      }
 
       if (result.status === 'needs_approval' && result.lookupRequest) {
         const pendingId = `msg-${Date.now()}-lookup`;
@@ -528,6 +537,9 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         skipLookup,
         model: effectiveModel || undefined,
       });
+      if (result.tokenUsageSummary) {
+        onTokenUsageUpdated?.(result.tokenUsageSummary);
+      }
 
       const finalMsg: ChatMessage = {
         id: `msg-${Date.now()}-a`,

@@ -54,6 +54,7 @@ export type WorkspaceBroadcastEvent =
   | { type: 'styles:updated'; profile: unknown }
   | { type: 'snippets:updated'; snippets: unknown[] }
   | { type: 'saved-colors:updated'; savedColors: string[] }
+  | { type: 'token-usage:updated'; summary: unknown }
   | { type: 'workspace:meta-updated'; profile: unknown }
   | { type: 'project:switched'; projectKey: string };
 

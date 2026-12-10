@@ -1,8 +1,12 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { WikiPage } from '../src/types/wiki';
-import { generateAiCompletion } from './aiProvider';
+import type { AiTokenUsage, WikiPage } from '../src/types/wiki';
+import {
+  combineTokenUsage,
+  generateAiCompletionWithUsage,
+  resolveDefaultModel,
+} from './aiProvider';
 import { requireActiveDataDir } from './localStore';
 
 export interface LoreIndexEntry {
@@ -338,7 +342,12 @@ export async function refreshAiLoreSummaries(params: {
   pages: WikiPage[];
   force?: boolean;
   dataDir?: string;
-}): Promise<{ updatedCount: number; status: LoreIndexStatus }> {
+}): Promise<{
+  updatedCount: number;
+  status: LoreIndexStatus;
+  model?: string;
+  tokenUsage?: AiTokenUsage;
+}> {
   const dataDir = params.dataDir || requireActiveDataDir();
   const { index } = syncLocalLoreIndex(params.pages, dataDir);
 
@@ -361,6 +370,8 @@ export async function refreshAiLoreSummaries(params: {
   }
 
   let updatedCount = 0;
+  let totalUsage: AiTokenUsage | undefined;
+  const activeModel = resolveDefaultModel();
   const batchSize = 10;
   const now = Date.now();
 
@@ -380,12 +391,14 @@ export async function refreshAiLoreSummaries(params: {
       'Return ONLY a valid JSON array of objects with exact keys: [{"id": "...", "summary": "...", "keywords": ["..."]}]. Do not include any commentary outside the JSON array.',
     ].join('\n');
 
-    const rawReply = await generateAiCompletion({
+    const result = await generateAiCompletionWithUsage({
       systemInstruction,
       messages: [{ role: 'user', content: batchPrompt }],
+      model: activeModel,
     });
+    totalUsage = combineTokenUsage(totalUsage, result.usage);
 
-    const parsedBatch = parseAiSummaryBatchJson(rawReply);
+    const parsedBatch = parseAiSummaryBatchJson(result.text);
     const pageById = new Map(batch.map((p) => [p.id, p]));
 
     for (const item of parsedBatch) {
@@ -411,5 +424,7 @@ export async function refreshAiLoreSummaries(params: {
   return {
     updatedCount,
     status: computeLoreIndexStatus(params.pages, index),
+    model: activeModel,
+    tokenUsage: totalUsage,
   };
 }

@@ -1,6 +1,7 @@
 import { extractLinkedPageIds, extractPlainText, sanitizeWikiHtml } from './wikiUtils';
 import type {
   ActiveAiConfigInfo,
+  AiTokenUsageSummary,
   PageKind,
   PageRevision,
   PageStyleSet,
@@ -82,6 +83,7 @@ export interface LoadedWorkspacePayload {
   profile: WorkspaceProfile | null;
   pages: WikiPage[];
   snippets?: WikiSnippet[];
+  tokenUsage?: AiTokenUsageSummary;
   ai: ActiveAiConfigInfo;
 }
 

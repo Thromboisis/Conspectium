@@ -3,7 +3,12 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
-import type { WikiPage, WikiSnippet, WorkspaceProfile } from '../types/wiki';
+import type {
+  AiTokenUsageSummary,
+  WikiPage,
+  WikiSnippet,
+  WorkspaceProfile,
+} from '../types/wiki';
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -62,6 +67,7 @@ export type WorkspaceSocketEvent =
   | { type: 'styles:updated'; profile: WorkspaceProfile }
   | { type: 'snippets:updated'; snippets: WikiSnippet[] }
   | { type: 'saved-colors:updated'; savedColors: string[] }
+  | { type: 'token-usage:updated'; summary: AiTokenUsageSummary }
   | { type: 'workspace:meta-updated'; profile: WorkspaceProfile }
   | { type: 'project:switched'; projectKey: string };
 

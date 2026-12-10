@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { estimateAiTokenCost } from '../src/lib/aiPricing';
 import { buildStarterPages } from '../src/lib/seedData';
 import { sanitizePageStyleSet } from '../src/lib/pageStyleUtils';
 import { sanitizeCustomTheme } from '../src/lib/themeUtils';
@@ -10,6 +11,12 @@ import {
   parseCssColorToHex,
   type AiChatSession,
   type AiInlineHistoryEntry,
+  type AiPricingSource,
+  type AiTokenUsage,
+  type AiTokenUsageLogEntry,
+  type AiTokenUsageModelGroup,
+  type AiTokenUsageSource,
+  type AiTokenUsageSummary,
   type ChatMessage,
   type CustomThemeDefinition,
   type PageKind,
@@ -1266,6 +1273,270 @@ export function deleteAiInlineHistoryEntry(entryId: string): void {
   if (fs.existsSync(targetFile)) {
     fs.unlinkSync(targetFile);
   }
+}
+
+// ============================================================================
+// AI Token Usage & Cost Estimation Ledger (<dataDir>/ai-history/token-log.json)
+// ============================================================================
+
+const MAX_TOKEN_LOG_ENTRIES = 2000;
+
+interface TokenLogFilePayload {
+  version: 1;
+  entries: AiTokenUsageLogEntry[];
+}
+
+function getTokenLogFile(dataDir: string): string {
+  return path.join(getAiHistoryDir(dataDir), 'token-log.json');
+}
+
+function sanitizePricingSource(raw: unknown): AiPricingSource {
+  if (raw === 'local-free' || raw === 'unlisted' || raw === 'public-rate') {
+    return raw;
+  }
+  return 'unlisted';
+}
+
+function sanitizeUsageSource(raw: unknown): AiTokenUsageSource {
+  if (
+    raw === 'chat' ||
+    raw === 'chat-lookup' ||
+    raw === 'inline-selection' ||
+    raw === 'inline-cursor' ||
+    raw === 'lore-index'
+  ) {
+    return raw;
+  }
+  return 'chat';
+}
+
+function readTokenLogEntries(dataDir: string): AiTokenUsageLogEntry[] {
+  const file = getTokenLogFile(dataDir);
+  if (!fs.existsSync(file)) return [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<TokenLogFilePayload>;
+    if (!raw || !Array.isArray(raw.entries)) return [];
+    const list: AiTokenUsageLogEntry[] = [];
+    for (const item of raw.entries.slice(0, MAX_TOKEN_LOG_ENTRIES)) {
+      if (!item || typeof item !== 'object') continue;
+      const e = item as Partial<AiTokenUsageLogEntry>;
+      if (typeof e.id !== 'string' || !e.id.trim()) continue;
+      const promptTokens =
+        typeof e.promptTokens === 'number' && Number.isFinite(e.promptTokens)
+          ? Math.max(0, Math.round(e.promptTokens))
+          : 0;
+      const outputTokens =
+        typeof e.outputTokens === 'number' && Number.isFinite(e.outputTokens)
+          ? Math.max(0, Math.round(e.outputTokens))
+          : 0;
+      const thoughtsTokens =
+        typeof e.thoughtsTokens === 'number' && Number.isFinite(e.thoughtsTokens)
+          ? Math.max(0, Math.round(e.thoughtsTokens))
+          : 0;
+      const totalTokens =
+        typeof e.totalTokens === 'number' && Number.isFinite(e.totalTokens)
+          ? Math.max(0, Math.round(e.totalTokens))
+          : promptTokens + outputTokens + thoughtsTokens;
+      list.push({
+        id: e.id.slice(0, 128),
+        createdAt:
+          typeof e.createdAt === 'number' && Number.isFinite(e.createdAt)
+            ? e.createdAt
+            : Date.now(),
+        source: sanitizeUsageSource(e.source),
+        model: String(e.model || 'unknown').slice(0, 120),
+        providerLabel: String(e.providerLabel || 'AI Co-Writer').slice(0, 120),
+        pageId:
+          typeof e.pageId === 'string' && isValidId(e.pageId.trim()) ? e.pageId.trim() : undefined,
+        pageTitle:
+          typeof e.pageTitle === 'string' && e.pageTitle.trim()
+            ? e.pageTitle.trim().slice(0, 200)
+            : undefined,
+        summary: String(e.summary || '').slice(0, 240),
+        promptTokens,
+        outputTokens,
+        thoughtsTokens,
+        totalTokens,
+        estimatedCostUsd:
+          typeof e.estimatedCostUsd === 'number' && Number.isFinite(e.estimatedCostUsd)
+            ? Math.max(0, e.estimatedCostUsd)
+            : null,
+        inputRatePer1M:
+          typeof e.inputRatePer1M === 'number' && Number.isFinite(e.inputRatePer1M)
+            ? e.inputRatePer1M
+            : undefined,
+        outputRatePer1M:
+          typeof e.outputRatePer1M === 'number' && Number.isFinite(e.outputRatePer1M)
+            ? e.outputRatePer1M
+            : undefined,
+        pricingSource: sanitizePricingSource(e.pricingSource),
+      });
+    }
+    return list.sort((a, b) => b.createdAt - a.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+function summarizeTokenLogEntries(entries: AiTokenUsageLogEntry[]): AiTokenUsageSummary {
+  const byModelMap = new Map<string, AiTokenUsageModelGroup>();
+  let promptTokens = 0;
+  let outputTokens = 0;
+  let thoughtsTokens = 0;
+  let totalTokens = 0;
+  let estimatedCostUsd = 0;
+  let hasUnpricedModels = false;
+
+  for (const entry of entries) {
+    promptTokens += entry.promptTokens;
+    outputTokens += entry.outputTokens;
+    thoughtsTokens += entry.thoughtsTokens;
+    totalTokens += entry.totalTokens;
+
+    if (typeof entry.estimatedCostUsd === 'number' && Number.isFinite(entry.estimatedCostUsd)) {
+      estimatedCostUsd += entry.estimatedCostUsd;
+    } else {
+      hasUnpricedModels = true;
+    }
+
+    const existing = byModelMap.get(entry.model);
+    if (!existing) {
+      byModelMap.set(entry.model, {
+        model: entry.model,
+        requests: 1,
+        promptTokens: entry.promptTokens,
+        outputTokens: entry.outputTokens,
+        thoughtsTokens: entry.thoughtsTokens,
+        totalTokens: entry.totalTokens,
+        estimatedCostUsd: entry.estimatedCostUsd,
+        inputRatePer1M: entry.inputRatePer1M,
+        outputRatePer1M: entry.outputRatePer1M,
+        pricingSource: entry.pricingSource,
+        lastUsedAt: entry.createdAt,
+      });
+    } else {
+      existing.requests += 1;
+      existing.promptTokens += entry.promptTokens;
+      existing.outputTokens += entry.outputTokens;
+      existing.thoughtsTokens += entry.thoughtsTokens;
+      existing.totalTokens += entry.totalTokens;
+      if (entry.createdAt > existing.lastUsedAt) {
+        existing.lastUsedAt = entry.createdAt;
+      }
+      if (typeof entry.estimatedCostUsd === 'number' && Number.isFinite(entry.estimatedCostUsd)) {
+        existing.estimatedCostUsd = (existing.estimatedCostUsd ?? 0) + entry.estimatedCostUsd;
+      } else if (existing.estimatedCostUsd === null) {
+        existing.estimatedCostUsd = null;
+      }
+    }
+  }
+
+  const byModel = Array.from(byModelMap.values()).sort(
+    (a, b) => b.totalTokens - a.totalTokens || b.lastUsedAt - a.lastUsedAt
+  );
+
+  return {
+    totalRequests: entries.length,
+    promptTokens,
+    outputTokens,
+    thoughtsTokens,
+    totalTokens,
+    estimatedCostUsd,
+    hasUnpricedModels,
+    byModel,
+    entries,
+  };
+}
+
+export function getAiTokenUsageSummary(): AiTokenUsageSummary {
+  const dataDir = getActiveDataDir();
+  if (!dataDir) {
+    return summarizeTokenLogEntries([]);
+  }
+  return summarizeTokenLogEntries(readTokenLogEntries(dataDir));
+}
+
+export function recordAiTokenUsage(input: {
+  source: AiTokenUsageSource;
+  model: string;
+  providerLabel: string;
+  pageId?: string | null;
+  pageTitle?: string;
+  summary: string;
+  usage?: AiTokenUsage;
+}): { entry: AiTokenUsageLogEntry | null; summary: AiTokenUsageSummary } {
+  const dataDir = getActiveDataDir();
+  if (!dataDir) {
+    return { entry: null, summary: summarizeTokenLogEntries([]) };
+  }
+  const usage = input.usage;
+  if (!usage || typeof usage.totalTokens !== 'number' || usage.totalTokens <= 0) {
+    return { entry: null, summary: getAiTokenUsageSummary() };
+  }
+
+  const promptTokens = Math.max(0, Math.round(usage.promptTokens || 0));
+  const outputTokens = Math.max(0, Math.round(usage.outputTokens || 0));
+  const thoughtsTokens = Math.max(0, Math.round(usage.thoughtsTokens || 0));
+  const totalTokens = Math.max(
+    0,
+    Math.round(usage.totalTokens || promptTokens + outputTokens + thoughtsTokens)
+  );
+  const model = String(input.model || 'unknown').trim().slice(0, 120) || 'unknown';
+  const providerLabel = String(input.providerLabel || 'AI Co-Writer').trim().slice(0, 120);
+  const cost = estimateAiTokenCost(
+    model,
+    { promptTokens, outputTokens, thoughtsTokens, totalTokens },
+    providerLabel
+  );
+
+  const cleanPageId =
+    typeof input.pageId === 'string' && isValidId(input.pageId.trim())
+      ? input.pageId.trim()
+      : undefined;
+
+  const entry: AiTokenUsageLogEntry = {
+    id: `tok-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+    createdAt: Date.now(),
+    source: sanitizeUsageSource(input.source),
+    model,
+    providerLabel,
+    pageId: cleanPageId,
+    pageTitle:
+      typeof input.pageTitle === 'string' && input.pageTitle.trim()
+        ? input.pageTitle.trim().slice(0, 200)
+        : undefined,
+    summary: String(input.summary || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    promptTokens,
+    outputTokens,
+    thoughtsTokens,
+    totalTokens,
+    estimatedCostUsd: cost.estimatedCostUsd,
+    inputRatePer1M: cost.inputRatePer1M,
+    outputRatePer1M: cost.outputRatePer1M,
+    pricingSource: cost.pricingSource,
+  };
+
+  const current = readTokenLogEntries(dataDir);
+  const next = [entry, ...current].slice(0, MAX_TOKEN_LOG_ENTRIES);
+  const logFile = getTokenLogFile(dataDir);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  writeJsonAtomic(logFile, { version: 1, entries: next } satisfies TokenLogFilePayload);
+
+  return {
+    entry,
+    summary: summarizeTokenLogEntries(next),
+  };
+}
+
+export function clearAiTokenUsageLog(): AiTokenUsageSummary {
+  const dataDir = getActiveDataDir();
+  if (!dataDir) {
+    return summarizeTokenLogEntries([]);
+  }
+  const logFile = getTokenLogFile(dataDir);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  writeJsonAtomic(logFile, { version: 1, entries: [] } satisfies TokenLogFilePayload);
+  return summarizeTokenLogEntries([]);
 }
 
 // ============================================================================
