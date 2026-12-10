@@ -153,14 +153,47 @@ export function isDarkTheme(theme: ThemeId, customThemes: CustomThemeDefinition[
   return false;
 }
 
+export function parseCssColorToHex(raw: unknown): string | null {
+  const str = String(raw ?? '').trim();
+  if (!str) return null;
+  const hex6 = str.match(/^#([0-9a-fA-F]{6})$/);
+  if (hex6) return `#${hex6[1].toLowerCase()}`;
+  const hex3 = str.match(/^#([0-9a-fA-F]{3})$/);
+  if (hex3) {
+    const [r, g, b] = hex3[1].toLowerCase().split('');
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  const rgbMatch = str.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+\s*)?\)$/i);
+  if (rgbMatch) {
+    const toHex = (n: number) =>
+      Math.max(0, Math.min(255, Math.round(n)))
+        .toString(16)
+        .padStart(2, '0');
+    return `#${toHex(Number(rgbMatch[1]))}${toHex(Number(rgbMatch[2]))}${toHex(Number(rgbMatch[3]))}`;
+  }
+  return null;
+}
+
 export function isHexColorDark(hex: string): boolean {
-  const cleaned = String(hex || '').trim().replace(/^#/, '');
-  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return false;
+  const normalized = parseCssColorToHex(hex);
+  if (!normalized) return false;
+  const cleaned = normalized.slice(1);
   const r = parseInt(cleaned.slice(0, 2), 16) / 255;
   const g = parseInt(cleaned.slice(2, 4), 16) / 255;
   const b = parseInt(cleaned.slice(4, 6), 16) / 255;
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   return lum < 0.45;
+}
+
+export function isCellColorDark(color: string): boolean {
+  const normalized = parseCssColorToHex(color);
+  if (!normalized) return true;
+  const cleaned = normalized.slice(1);
+  const r = parseInt(cleaned.slice(0, 2), 16) / 255;
+  const g = parseInt(cleaned.slice(2, 4), 16) / 255;
+  const b = parseInt(cleaned.slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum < 0.62;
 }
 
 export const BLUEPRINT_LIMITS = {
@@ -261,6 +294,21 @@ export interface HeaderColorPreset {
   text: string;
   swatchClass: string;
 }
+
+export const TABLE_CELL_PRESETS: Array<{ label: string; value: string }> = [
+  { label: 'Royal Blue', value: '#1a73e8' },
+  { label: 'Slate', value: '#334155' },
+  { label: 'Emerald', value: '#059669' },
+  { label: 'Crimson', value: '#dc2626' },
+  { label: 'Amber', value: '#d97706' },
+  { label: 'Indigo', value: '#6366f1' },
+  { label: 'Soft Sky', value: '#dbeafe' },
+  { label: 'Soft Mint', value: '#d1fae5' },
+  { label: 'Soft Gold', value: '#fef3c7' },
+  { label: 'Soft Rose', value: '#ffe4e6' },
+  { label: 'Soft Lavender', value: '#ede9fe' },
+  { label: 'Warm Slate', value: '#f1f5f9' },
+];
 
 export const TABLE_HEADER_PRESETS: HeaderColorPreset[] = [
   {
@@ -367,6 +415,7 @@ export interface ServerConfigInfo {
   desktopManaged: boolean;
   defaultTheme: ThemeId;
   customThemes?: CustomThemeDefinition[];
+  savedColors?: string[];
   defaultStyleSetId?: string;
   dataDir: string;
   dataDirLocked: boolean;

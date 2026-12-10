@@ -67,6 +67,7 @@ export interface LoadedWorkspacePayload {
   desktopManaged?: boolean;
   defaultTheme?: import('../types/wiki').ThemeId;
   customThemes?: import('../types/wiki').CustomThemeDefinition[];
+  savedColors?: string[];
   dataDir: string;
   dataDirLocked: boolean;
   envFilePath?: string;
@@ -215,6 +216,22 @@ export async function deleteLocalSnippet(snippetId: string): Promise<WikiSnippet
     { method: 'DELETE' }
   );
   return res.snippets;
+}
+
+export async function saveLocalSavedColor(color: string): Promise<string[]> {
+  const res = await apiRequest<{ savedColors: string[] }>('/api/saved-colors', {
+    method: 'POST',
+    body: JSON.stringify({ color }),
+  });
+  return res.savedColors;
+}
+
+export async function deleteLocalSavedColor(color: string): Promise<string[]> {
+  const res = await apiRequest<{ ok: boolean; savedColors: string[] }>(
+    `/api/saved-colors?color=${encodeURIComponent(color)}`,
+    { method: 'DELETE' }
+  );
+  return res.savedColors;
 }
 
 export interface UploadedMediaResult {

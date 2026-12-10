@@ -7,6 +7,7 @@ import { sanitizePageStyleSet } from '../src/lib/pageStyleUtils';
 import { sanitizeCustomTheme } from '../src/lib/themeUtils';
 import {
   isBuiltInThemeId,
+  parseCssColorToHex,
   type AiChatSession,
   type AiInlineHistoryEntry,
   type ChatMessage,
@@ -53,11 +54,13 @@ const BLOCKED_SYSTEM_PREFIXES = [
 
 const MODEL_ID_PATTERN = /^[a-zA-Z0-9._:/-]{1,120}$/;
 const MAX_SERVER_CUSTOM_THEMES = 24;
+const MAX_SAVED_COLORS = 32;
 
 interface SettingsPointer {
   dataDir?: string;
   defaultTheme?: ThemeId;
   customThemes?: CustomThemeDefinition[];
+  savedColors?: string[];
   defaultAiModel?: string;
 }
 
@@ -82,10 +85,20 @@ function readSettingsPointer(): SettingsPointer {
           (isBuiltInThemeId(rawDefault) || customThemes.some((t) => t.id === rawDefault))
             ? rawDefault
             : undefined;
+        const savedColors: string[] = [];
+        if (Array.isArray(parsed.savedColors)) {
+          for (const entry of parsed.savedColors.slice(0, MAX_SAVED_COLORS)) {
+            const hex = parseCssColorToHex(entry);
+            if (hex && !savedColors.includes(hex)) {
+              savedColors.push(hex);
+            }
+          }
+        }
         return {
           dataDir: typeof parsed.dataDir === 'string' ? parsed.dataDir : undefined,
           defaultTheme: validDefault,
           customThemes,
+          savedColors,
           defaultAiModel:
             typeof parsed.defaultAiModel === 'string' && MODEL_ID_PATTERN.test(parsed.defaultAiModel.trim())
               ? parsed.defaultAiModel.trim()
@@ -142,6 +155,32 @@ export function deleteServerCustomTheme(themeId: string): CustomThemeDefinition[
   const nextDefault = current.defaultTheme === targetId ? 'dark' : current.defaultTheme;
   updateSettingsPointer({ customThemes: nextThemes, defaultTheme: nextDefault });
   return nextThemes;
+}
+
+export function getServerSavedColors(): string[] {
+  const raw = readSettingsPointer();
+  return raw.savedColors || [];
+}
+
+export function saveServerColor(colorInput: unknown): string[] {
+  const hex = parseCssColorToHex(colorInput);
+  if (!hex) {
+    throw new Error('Please choose a valid hex color to save.');
+  }
+  const current = getServerSavedColors();
+  const deduped = current.filter((c) => c !== hex);
+  const next = [hex, ...deduped].slice(0, MAX_SAVED_COLORS);
+  updateSettingsPointer({ savedColors: next });
+  return next;
+}
+
+export function deleteServerColor(colorInput: unknown): string[] {
+  const hex = parseCssColorToHex(colorInput);
+  const current = getServerSavedColors();
+  if (!hex) return current;
+  const next = current.filter((c) => c !== hex);
+  updateSettingsPointer({ savedColors: next });
+  return next;
 }
 
 export function getServerDefaultTheme(): ThemeId {

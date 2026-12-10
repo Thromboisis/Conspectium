@@ -61,6 +61,7 @@ export type WorkspaceSocketEvent =
   | { type: 'pages:deleted'; ids: string[] }
   | { type: 'styles:updated'; profile: WorkspaceProfile }
   | { type: 'snippets:updated'; snippets: WikiSnippet[] }
+  | { type: 'saved-colors:updated'; savedColors: string[] }
   | { type: 'workspace:meta-updated'; profile: WorkspaceProfile }
   | { type: 'project:switched'; projectKey: string };
 

@@ -15,6 +15,7 @@ import {
   clearSessionToken,
   createLocalPage,
   deleteLocalPageTree,
+  deleteLocalSavedColor,
   deleteLocalSnippet,
   fetchLocalRevisions,
   fetchServerConfig,
@@ -23,6 +24,7 @@ import {
   loginWithPassword,
   reorderLocalPages,
   saveLocalRevision,
+  saveLocalSavedColor,
   saveLocalSnippet,
   updateLocalPageContent,
   updateLocalWorkspaceStyles,
@@ -72,6 +74,7 @@ import {
 } from './lib/pageStyleUtils';
 import {
   isBuiltInThemeId,
+  parseCssColorToHex,
   type ActiveAiConfigInfo,
   type AiLookupMode,
   type CustomThemeColors,
@@ -89,6 +92,7 @@ import {
 const THEME_STORAGE_KEY = 'codexia_theme_v2';
 const UI_DENSITY_STORAGE_KEY = 'codexia_ui_density_v1';
 const LOCAL_CUSTOM_THEMES_KEY = 'codexia_custom_themes_v1';
+const SAVED_COLORS_STORAGE_KEY = 'conspectium-saved-colors-v1';
 const LOOKUP_MODE_STORAGE_KEY = 'codexia_lookup_mode_v1';
 const AI_MODEL_STORAGE_KEY = 'codexia_ai_model_v1';
 const PINNED_CONTEXT_PAGES_PREFIX = 'codexia_pinned_context_pages_v1:';
@@ -160,6 +164,36 @@ function getCachedLocalCustomThemes(): CustomThemeDefinition[] {
   }
 }
 
+function sanitizeSavedColorList(items: unknown): string[] {
+  if (!Array.isArray(items)) return [];
+  const next: string[] = [];
+  for (const item of items.slice(0, 32)) {
+    const hex = parseCssColorToHex(item);
+    if (hex && !next.includes(hex)) {
+      next.push(hex);
+    }
+  }
+  return next;
+}
+
+function getCachedSavedColors(): string[] {
+  try {
+    const raw = localStorage.getItem(SAVED_COLORS_STORAGE_KEY);
+    if (!raw) return [];
+    return sanitizeSavedColorList(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedColorsLocal(colors: string[]): void {
+  try {
+    localStorage.setItem(SAVED_COLORS_STORAGE_KEY, JSON.stringify(colors));
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
 function getCachedAiModel(): string | null {
   try {
     const saved = localStorage.getItem(AI_MODEL_STORAGE_KEY)?.trim();
@@ -200,6 +234,7 @@ export default function App() {
   const [localCustomThemes, setLocalCustomThemes] = useState<CustomThemeDefinition[]>(
     getCachedLocalCustomThemes
   );
+  const [savedColors, setSavedColors] = useState<string[]>(getCachedSavedColors);
   const [userTheme, setUserTheme] = useState<ThemeId | null>(getCachedUserTheme);
   const [density, setDensity] = useState<UiDensity>(getCachedUiDensity);
 
@@ -530,6 +565,44 @@ export default function App() {
     [userTheme, handleResetThemeToDefault]
   );
 
+  const handleSaveCustomColor = useCallback((rawColor: string) => {
+    const hex = parseCssColorToHex(rawColor);
+    if (!hex) return;
+    setSavedColors((prev) => {
+      const next = prev.includes(hex) ? prev : [...prev, hex].slice(0, 32);
+      persistSavedColorsLocal(next);
+      return next;
+    });
+    void saveLocalSavedColor(hex)
+      .then((serverList) => {
+        const clean = sanitizeSavedColorList(serverList);
+        setSavedColors(clean);
+        persistSavedColorsLocal(clean);
+      })
+      .catch(() => {
+        // Keep optimistic localStorage value when offline
+      });
+  }, []);
+
+  const handleDeleteCustomColor = useCallback((rawColor: string) => {
+    const hex = parseCssColorToHex(rawColor);
+    if (!hex) return;
+    setSavedColors((prev) => {
+      const next = prev.filter((c) => c.toLowerCase() !== hex);
+      persistSavedColorsLocal(next);
+      return next;
+    });
+    void deleteLocalSavedColor(hex)
+      .then((serverList) => {
+        const clean = sanitizeSavedColorList(serverList);
+        setSavedColors(clean);
+        persistSavedColorsLocal(clean);
+      })
+      .catch(() => {
+        // Keep optimistic localStorage value when offline
+      });
+  }, []);
+
   const handleChangeLookupMode = useCallback((mode: AiLookupMode) => {
     setLookupMode(mode);
     try {
@@ -676,6 +749,11 @@ export default function App() {
       setHasActiveProject(ws.hasActiveProject);
       setProjectKey(ws.projectKey || '');
       if (Array.isArray(ws.customThemes)) setServerCustomThemes(ws.customThemes);
+      if (Array.isArray(ws.savedColors)) {
+        const cleanColors = sanitizeSavedColorList(ws.savedColors);
+        setSavedColors(cleanColors);
+        persistSavedColorsLocal(cleanColors);
+      }
       if (typeof ws.defaultTheme === 'string' && ws.defaultTheme.trim()) {
         setServerDefaultTheme(ws.defaultTheme.trim());
       }
@@ -709,6 +787,11 @@ export default function App() {
         if (cancelled) return;
         setPasswordProtected(cfg.passwordProtected);
         if (Array.isArray(cfg.customThemes)) setServerCustomThemes(cfg.customThemes);
+        if (Array.isArray(cfg.savedColors)) {
+          const cleanColors = sanitizeSavedColorList(cfg.savedColors);
+          setSavedColors(cleanColors);
+          persistSavedColorsLocal(cleanColors);
+        }
         if (typeof cfg.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
           setServerDefaultTheme(cfg.defaultTheme.trim());
         }
@@ -739,6 +822,11 @@ export default function App() {
           setAiInfo(cfg.ai);
           setPasswordProtected(cfg.passwordProtected);
           if (Array.isArray(cfg.customThemes)) setServerCustomThemes(cfg.customThemes);
+          if (Array.isArray(cfg.savedColors)) {
+            const cleanColors = sanitizeSavedColorList(cfg.savedColors);
+            setSavedColors(cleanColors);
+            persistSavedColorsLocal(cleanColors);
+          }
           if (typeof cfg.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
             setServerDefaultTheme(cfg.defaultTheme.trim());
           }
@@ -851,6 +939,13 @@ export default function App() {
 
       if (event.type === 'snippets:updated' && Array.isArray(event.snippets)) {
         setSnippets(event.snippets);
+        return;
+      }
+
+      if (event.type === 'saved-colors:updated' && Array.isArray(event.savedColors)) {
+        const cleanColors = sanitizeSavedColorList(event.savedColors);
+        setSavedColors(cleanColors);
+        persistSavedColorsLocal(cleanColors);
         return;
       }
 
@@ -1752,6 +1847,9 @@ export default function App() {
                   snippets={snippets}
                   onSaveSnippet={handleSaveSnippet}
                   onDeleteSnippet={handleDeleteSnippet}
+                  savedColors={savedColors}
+                  onSaveCustomColor={handleSaveCustomColor}
+                  onDeleteCustomColor={handleDeleteCustomColor}
                 />
               </article>
             </div>
@@ -1849,6 +1947,9 @@ export default function App() {
         onResetThemeToDefault={handleResetThemeToDefault}
         onSaveLocalCustomTheme={handleSaveLocalCustomTheme}
         onDeleteLocalCustomTheme={handleDeleteLocalCustomTheme}
+        savedColors={savedColors}
+        onSaveCustomColor={handleSaveCustomColor}
+        onDeleteCustomColor={handleDeleteCustomColor}
       />
 
       <StyleSetModal
@@ -1864,6 +1965,9 @@ export default function App() {
         onSaveStyleSet={handleSaveStyleSet}
         onDeleteStyleSet={handleDeleteStyleSet}
         onPreviewStyleSet={setPreviewStyleSet}
+        savedColors={savedColors}
+        onSaveCustomColor={handleSaveCustomColor}
+        onDeleteCustomColor={handleDeleteCustomColor}
       />
 
       <ImportPagesModal

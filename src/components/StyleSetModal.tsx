@@ -13,6 +13,7 @@ import {
   Type,
   X,
 } from 'lucide-react';
+import { CompactSaveColorButton, SavedColorSwatches } from './SavedColorControls';
 import {
   BUILT_IN_STYLE_SETS,
   DEFAULT_LINE_HEIGHT,
@@ -53,6 +54,9 @@ interface StyleSetModalProps {
   ) => void;
   onDeleteStyleSet: (styleSetId: string) => void;
   onPreviewStyleSet?: (draft: PageStyleSet | null) => void;
+  savedColors?: string[];
+  onSaveCustomColor?: (hex: string) => void;
+  onDeleteCustomColor?: (hex: string) => void;
 }
 
 const StyleMiniSwatch: React.FC<{ styleSet: PageStyleSet }> = ({ styleSet }) => (
@@ -109,10 +113,14 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
   onSaveStyleSet,
   onDeleteStyleSet,
   onPreviewStyleSet,
+  savedColors = [],
+  onSaveCustomColor,
+  onDeleteCustomColor,
 }) => {
   const [editingDraft, setEditingDraft] = useState<PageStyleSet | null>(null);
   const [editingIsNew, setEditingIsNew] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeColorTarget, setActiveColorTarget] = useState<'pageBg' | StyleSlotKey>('pageBg');
 
   // Draggable window position
   const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -471,28 +479,37 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
                   <label className="block text-[11px] font-semibold cx-muted">
                     Page Sheet Background
                   </label>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <input
                       type="color"
                       value={editingDraft.pageBg}
-                      onChange={(e) =>
+                      onFocus={() => setActiveColorTarget('pageBg')}
+                      onChange={(e) => {
+                        setActiveColorTarget('pageBg');
                         setEditingDraft((prev) =>
                           prev ? { ...prev, pageBg: e.target.value } : null
-                        )
-                      }
+                        );
+                      }}
                       className="w-9 h-8 rounded-lg border cx-border cx-surface p-0.5 cursor-pointer shrink-0"
                       title="Pick page background color"
+                    />
+                    <CompactSaveColorButton
+                      compact
+                      color={editingDraft.pageBg}
+                      savedColors={savedColors}
+                      onSaveColor={(hex) => onSaveCustomColor?.(hex)}
                     />
                     <div className="flex items-center gap-1 flex-wrap">
                       {PAPER_BG_SWATCHES.map((sw) => (
                         <button
                           key={sw.value}
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            setActiveColorTarget('pageBg');
                             setEditingDraft((prev) =>
                               prev ? { ...prev, pageBg: sw.value } : null
-                            )
-                          }
+                            );
+                          }}
                           title={sw.label}
                           aria-label={`Set page background to ${sw.label}`}
                           className={`w-6 h-6 rounded-md border border-black/20 dark:border-white/25 transition-transform hover:scale-110 ${
@@ -687,10 +704,20 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
                           <input
                             type="color"
                             value={rule.color}
-                            onChange={(e) => updateSlot(key, { color: e.target.value })}
+                            onFocus={() => setActiveColorTarget(key)}
+                            onChange={(e) => {
+                              setActiveColorTarget(key);
+                              updateSlot(key, { color: e.target.value });
+                            }}
                             className="w-8 h-7 rounded-md border cx-border cx-canvas p-0.5 cursor-pointer shrink-0"
                             title={`${label} text color`}
                             aria-label={`${label} text color`}
+                          />
+                          <CompactSaveColorButton
+                            compact
+                            color={rule.color}
+                            savedColors={savedColors}
+                            onSaveColor={(hex) => onSaveCustomColor?.(hex)}
                           />
                           <button
                             type="button"
@@ -726,6 +753,52 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
                   );
                 })}
               </div>
+
+              {savedColors.length > 0 && (
+                <div className="p-3 rounded-xl border cx-border cx-surface space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold cx-heading">
+                      Apply Saved Color
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] cx-muted">
+                      <span>Target:</span>
+                      <select
+                        value={activeColorTarget}
+                        onChange={(e) =>
+                          setActiveColorTarget(e.target.value as 'pageBg' | StyleSlotKey)
+                        }
+                        className="px-2 py-1 text-xs rounded-md border cx-border cx-canvas cx-heading focus:outline-none focus:ring-1 focus:ring-[var(--cx-accent)]"
+                        aria-label="Target style color slot"
+                      >
+                        <option value="pageBg">Page Sheet Background</option>
+                        {STYLE_SLOT_META.map((slot) => (
+                          <option key={slot.key} value={slot.key}>
+                            {slot.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <SavedColorSwatches
+                    size="md"
+                    label="Saved custom colors"
+                    savedColors={savedColors}
+                    activeColor={
+                      activeColorTarget === 'pageBg'
+                        ? editingDraft.pageBg
+                        : editingDraft[activeColorTarget].color
+                    }
+                    onSelectColor={(hex) => {
+                      if (activeColorTarget === 'pageBg') {
+                        setEditingDraft((prev) => (prev ? { ...prev, pageBg: hex } : null));
+                      } else {
+                        updateSlot(activeColorTarget, { color: hex });
+                      }
+                    }}
+                    onDeleteColor={(hex) => onDeleteCustomColor?.(hex)}
+                  />
+                </div>
+              )}
 
               {errorMsg && <p className="text-xs text-red-500">{errorMsg}</p>}
             </div>

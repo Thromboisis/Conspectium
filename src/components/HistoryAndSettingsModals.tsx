@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { CompactSaveColorButton, SavedColorSwatches } from './SavedColorControls';
 import {
   formatRelativeTime,
   sanitizeWikiHtml,
@@ -304,6 +305,9 @@ interface SettingsModalProps {
     colors: CustomThemeColors;
   }) => void;
   onDeleteLocalCustomTheme: (themeId: string) => void;
+  savedColors?: string[];
+  onSaveCustomColor?: (hex: string) => void;
+  onDeleteCustomColor?: (hex: string) => void;
 }
 
 const DensityMiniPreview: React.FC<{ mode: UiDensity }> = ({ mode }) => {
@@ -395,6 +399,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onResetThemeToDefault,
   onSaveLocalCustomTheme,
   onDeleteLocalCustomTheme,
+  savedColors = [],
+  onSaveCustomColor,
+  onDeleteCustomColor,
 }) => {
   // Personal Custom Theme builder state
   const [builderOpen, setBuilderOpen] = useState(false);
@@ -403,6 +410,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [builderColors, setBuilderColors] = useState<CustomThemeColors>(
     CUSTOM_THEME_STARTERS[0].colors
   );
+  const [activeBuilderTarget, setActiveBuilderTarget] =
+    useState<keyof CustomThemeColors>('accent');
   const [builderError, setBuilderError] = useState<string | null>(null);
 
   // Movable floating window offset (resets when closed)
@@ -812,7 +821,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   {/* 5 Color Pickers */}
-                  <div className="grid grid-cols-5 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                     {(
                       [
                         ['bg', 'Canvas'],
@@ -822,22 +831,75 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         ['accent', 'Accent'],
                       ] as Array<[keyof CustomThemeColors, string]>
                     ).map(([key, label]) => (
-                      <label
+                      <div
                         key={key}
-                        className="flex flex-col items-center gap-1 text-[11px] cx-muted cursor-pointer"
+                        className="flex flex-col items-stretch gap-1 text-[11px] cx-muted"
                       >
-                        <span>{label}</span>
+                        <label
+                          htmlFor={`theme-builder-color-${key}`}
+                          className="text-center cursor-pointer font-medium"
+                        >
+                          {label}
+                        </label>
                         <input
+                          id={`theme-builder-color-${key}`}
                           type="color"
                           value={builderColors[key]}
-                          onChange={(e) =>
-                            setBuilderColors((prev) => ({ ...prev, [key]: e.target.value }))
-                          }
+                          onFocus={() => setActiveBuilderTarget(key)}
+                          onChange={(e) => {
+                            setActiveBuilderTarget(key);
+                            setBuilderColors((prev) => ({ ...prev, [key]: e.target.value }));
+                          }}
                           className="w-full h-9 rounded-lg border cx-border cx-canvas p-0.5 cursor-pointer"
                         />
-                      </label>
+                        <CompactSaveColorButton
+                          color={builderColors[key]}
+                          savedColors={savedColors}
+                          onSaveColor={(hex) => onSaveCustomColor?.(hex)}
+                        />
+                      </div>
                     ))}
                   </div>
+
+                  {savedColors.length > 0 && (
+                    <div className="p-3 rounded-xl border cx-border cx-canvas space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold cx-heading">
+                          Apply Saved Color
+                        </span>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] cx-muted">
+                          <span>Slot:</span>
+                          <select
+                            value={activeBuilderTarget}
+                            onChange={(e) =>
+                              setActiveBuilderTarget(e.target.value as keyof CustomThemeColors)
+                            }
+                            className="px-2 py-1 text-xs rounded-md border cx-border cx-surface cx-heading focus:outline-none focus:ring-1 focus:ring-[var(--cx-accent)]"
+                            aria-label="Target custom theme color slot"
+                          >
+                            <option value="bg">Canvas</option>
+                            <option value="sidebar">Sidebar</option>
+                            <option value="heading">Heading</option>
+                            <option value="text">Body Text</option>
+                            <option value="accent">Accent</option>
+                          </select>
+                        </label>
+                      </div>
+                      <SavedColorSwatches
+                        size="md"
+                        label="Saved custom colors"
+                        savedColors={savedColors}
+                        activeColor={builderColors[activeBuilderTarget]}
+                        onSelectColor={(hex) =>
+                          setBuilderColors((prev) => ({
+                            ...prev,
+                            [activeBuilderTarget]: hex,
+                          }))
+                        }
+                        onDeleteColor={(hex) => onDeleteCustomColor?.(hex)}
+                      />
+                    </div>
+                  )}
 
                   {/* Live Preview Card */}
                   <div className="rounded-xl border cx-border overflow-hidden flex min-h-[82px]">

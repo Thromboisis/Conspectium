@@ -188,6 +188,7 @@ export function sanitizeWikiHtml(html: string): string {
       'data-page-id',
       'data-callout',
       'data-header-bg',
+      'data-cell-bg',
       'data-indent',
       'data-line-height',
       'data-para-spacing',

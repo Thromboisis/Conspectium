@@ -55,6 +55,7 @@ import {
   Merge,
   MessageSquareQuote,
   Minus,
+  PaintBucket,
   Plus,
   Redo2,
   RotateCcw,
@@ -75,12 +76,13 @@ import {
 import {
   adjustActiveTableColumnWidth,
   adjustActiveTableRowHeight,
+  applyTableCellColor,
   applyTableHeaderColor,
   CalloutExtension,
   distributeTableColumnsEvenly,
   FontFamilyExtension,
   FontSizeExtension,
-  getActiveTableHeaderColor,
+  getActiveTableCellColor,
   getActiveTableSizeInfo,
   IndentExtension,
   ResizableTable,
@@ -99,6 +101,7 @@ import {
 } from './tiptapExtensions';
 import { MediaInsertModal, type MediaInsertPayload } from './MediaInsertModal';
 import { SnippetModal, type SnippetDraft } from './SnippetModal';
+import { CustomColorSaveRow, SavedColorSwatches } from '../SavedColorControls';
 import {
   deleteAiInlineHistoryEntryRemote,
   fetchAiHistory,
@@ -125,7 +128,8 @@ import {
 } from '../../lib/wikiUtils';
 import { ContextPagesSelector } from '../ContextPagesSelector';
 import {
-  TABLE_HEADER_PRESETS,
+  parseCssColorToHex,
+  TABLE_CELL_PRESETS,
   type ActiveAiConfigInfo,
   type AiInlineHistoryEntry,
   type InlineDiffPreview,
@@ -169,6 +173,9 @@ interface WikiEditorProps {
     contentHtml: string;
   }) => Promise<void>;
   onDeleteSnippet: (snippetId: string) => Promise<void>;
+  savedColors?: string[];
+  onSaveCustomColor?: (hex: string) => void;
+  onDeleteCustomColor?: (hex: string) => void;
 }
 
 function renderRemoteCursor(user: { name?: string; color?: string }): HTMLElement {
@@ -232,6 +239,7 @@ type RibbonMenuKey =
   | 'spacing'
   | 'snippets'
   | 'tableSize'
+  | 'tableCellColor'
   | null;
 
 type StylePresetId =
@@ -341,6 +349,9 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     snippets,
     onSaveSnippet,
     onDeleteSnippet,
+    savedColors = [],
+    onSaveCustomColor,
+    onDeleteCustomColor,
   },
   ref
 ) {
@@ -388,7 +399,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
   const [inTable, setInTable] = useState(false);
   const [tableSizeInfo, setTableSizeInfo] = useState<ActiveTableSizeInfo | null>(null);
-  const [activeHeaderBg, setActiveHeaderBg] = useState('#1a73e8');
+  const [activeCellBg, setActiveCellBg] = useState('clear');
   const [openRibbonMenu, setOpenRibbonMenu] = useState<RibbonMenuKey>(null);
   const [snippetMenuFilter, setSnippetMenuFilter] = useState('');
   const [snippetModalState, setSnippetModalState] = useState<{
@@ -642,6 +653,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         onContentChangeRef.current(ed.getHTML());
       }
       if (ed.isActive('table')) {
+        setActiveCellBg(getActiveTableCellColor(ed));
         setTableSizeInfo(getActiveTableSizeInfo(ed));
       }
       detectTriggers(ed);
@@ -724,11 +736,13 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       const tableActive = ed.isActive('table');
       setInTable(tableActive);
       if (tableActive) {
-        setActiveHeaderBg(getActiveTableHeaderColor(ed));
+        setActiveCellBg(getActiveTableCellColor(ed));
         setTableSizeInfo(getActiveTableSizeInfo(ed));
       } else {
         setTableSizeInfo(null);
-        setOpenRibbonMenu((m) => (m === 'tableSize' ? null : m));
+        setOpenRibbonMenu((m) =>
+          m === 'tableSize' || m === 'tableCellColor' ? null : m
+        );
       }
 
       const { from, to, empty } = ed.state.selection;
@@ -1793,15 +1807,24 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                     />
                   ))}
                 </div>
-                <label className="flex items-center justify-between gap-2 pt-1.5 border-t cx-border text-[11px] cx-muted cursor-pointer">
-                  <span>Custom color</span>
-                  <input
-                    type="color"
-                    value={/^#[0-9a-f]{6}$/i.test(activeTextColor) ? activeTextColor : '#1a73e8'}
-                    onChange={(e) => editor.chain().focus().setColor(e.target.value).run()}
-                    className="w-8 h-6 rounded border cx-border cx-surface p-0.5 cursor-pointer"
-                  />
-                </label>
+                <SavedColorSwatches
+                  savedColors={savedColors}
+                  activeColor={activeTextColor}
+                  onSelectColor={(hex) => {
+                    editor.chain().focus().setColor(hex).run();
+                    setOpenRibbonMenu(null);
+                  }}
+                  onDeleteColor={(hex) => onDeleteCustomColor?.(hex)}
+                  preventFocusSteal
+                />
+                <CustomColorSaveRow
+                  label="Custom color"
+                  value={activeTextColor}
+                  savedColors={savedColors}
+                  onChange={(hex) => editor.chain().focus().setColor(hex).run()}
+                  onSaveColor={(hex) => onSaveCustomColor?.(hex)}
+                  preventFocusSteal
+                />
               </div>
             )}
           </div>
@@ -1832,7 +1855,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                 onMouseDown={(e) => {
                   if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
                 }}
-                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 z-40 w-56 rounded-xl border cx-border cx-canvas shadow-xl p-3 space-y-2.5"
+                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 z-40 w-60 rounded-xl border cx-border cx-canvas shadow-xl p-3 space-y-2.5"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold cx-heading">Highlight Color</span>
@@ -1867,21 +1890,24 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                     />
                   ))}
                 </div>
-                <label className="flex items-center justify-between gap-2 pt-1.5 border-t cx-border text-[11px] cx-muted cursor-pointer">
-                  <span>Custom highlight</span>
-                  <input
-                    type="color"
-                    value={
-                      /^#[0-9a-f]{6}$/i.test(activeHighlightColor)
-                        ? activeHighlightColor
-                        : '#fef08a'
-                    }
-                    onChange={(e) =>
-                      editor.chain().focus().setHighlight({ color: e.target.value }).run()
-                    }
-                    className="w-8 h-6 rounded border cx-border cx-surface p-0.5 cursor-pointer"
-                  />
-                </label>
+                <SavedColorSwatches
+                  savedColors={savedColors}
+                  activeColor={activeHighlightColor}
+                  onSelectColor={(hex) => {
+                    editor.chain().focus().setHighlight({ color: hex }).run();
+                    setOpenRibbonMenu(null);
+                  }}
+                  onDeleteColor={(hex) => onDeleteCustomColor?.(hex)}
+                  preventFocusSteal
+                />
+                <CustomColorSaveRow
+                  label="Custom highlight"
+                  value={parseCssColorToHex(activeHighlightColor) || '#fef08a'}
+                  savedColors={savedColors}
+                  onChange={(hex) => editor.chain().focus().setHighlight({ color: hex }).run()}
+                  onSaveColor={(hex) => onSaveCustomColor?.(hex)}
+                  preventFocusSteal
+                />
               </div>
             )}
           </div>
@@ -2133,7 +2159,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
               applyTableHeaderColor(editor, '#1a73e8');
               setInTable(true);
-              setActiveHeaderBg('#1a73e8');
+              setActiveCellBg('#1a73e8');
             }}
             className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
             title="Insert Styled Table"
@@ -2411,41 +2437,106 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             </button>
           </div>
 
-          {/* Header color swatch picker */}
-          <div className="flex items-center gap-1.5 pr-2 border-r border-slate-200 dark:border-slate-700">
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Header
-            </span>
-            {TABLE_HEADER_PRESETS.map((preset) => {
-              const isSelected = activeHeaderBg === preset.bg;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => {
-                    applyTableHeaderColor(editor, preset.bg);
-                    setActiveHeaderBg(preset.bg);
+          {/* Cell color picker (applies to selected cells or active cell) */}
+          <div className="relative pr-2 border-r border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setActiveCellBg(getActiveTableCellColor(editor));
+                setOpenRibbonMenu((m) => (m === 'tableCellColor' ? null : 'tableCellColor'));
+              }}
+              className={`cx-table-bar-btn inline-flex items-center gap-1.5 px-2 py-1.5 rounded-md min-h-[34px] whitespace-nowrap font-medium ${
+                openRibbonMenu === 'tableCellColor'
+                  ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                  : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+              }`}
+              title="Set background color for active or selected table cells"
+              aria-label="Table cell color"
+            >
+              <PaintBucket className="w-3.5 h-3.5" />
+              <span>Cell</span>
+              <span
+                className="w-3.5 h-3.5 rounded-sm border border-black/20 dark:border-white/25 shrink-0"
+                style={{
+                  backgroundColor:
+                    activeCellBg && activeCellBg !== 'clear' ? activeCellBg : 'transparent',
+                }}
+              />
+              <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+            </button>
+
+            {openRibbonMenu === 'tableCellColor' && (
+              <div
+                onMouseDown={(e) => {
+                  if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
+                }}
+                className="absolute left-0 top-full mt-1.5 z-40 w-60 rounded-xl border cx-border cx-canvas shadow-xl p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold cx-heading">Cell Color</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      applyTableCellColor(editor, 'clear');
+                      setActiveCellBg('clear');
+                      setOpenRibbonMenu(null);
+                    }}
+                    className="text-[11px] font-medium text-[var(--cx-link)] hover:underline"
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-6 gap-1.5">
+                  {TABLE_CELL_PRESETS.map((preset) => {
+                    const isSelected =
+                      activeCellBg.toLowerCase() === preset.value.toLowerCase();
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => {
+                          applyTableCellColor(editor, preset.value);
+                          setActiveCellBg(preset.value);
+                          setOpenRibbonMenu(null);
+                        }}
+                        title={preset.label}
+                        aria-label={`Set cell color to ${preset.label}`}
+                        className={`w-6 h-6 rounded-md border border-black/15 dark:border-white/20 transition-transform hover:scale-110 ${
+                          isSelected ? 'ring-2 ring-[var(--cx-accent)] ring-offset-1' : ''
+                        }`}
+                        style={{ backgroundColor: preset.value }}
+                      />
+                    );
+                  })}
+                </div>
+
+                <SavedColorSwatches
+                  savedColors={savedColors}
+                  activeColor={activeCellBg}
+                  onSelectColor={(hex) => {
+                    applyTableCellColor(editor, hex);
+                    setActiveCellBg(hex);
+                    setOpenRibbonMenu(null);
                   }}
-                  title={`Header color: ${preset.label}`}
-                  aria-label={`Set table header color to ${preset.label}`}
-                  className={`w-6 h-6 rounded-full flex items-center justify-center transition-transform hover:scale-110 ${preset.swatchClass} ${
-                    isSelected
-                      ? 'ring-2 ring-offset-2 ring-[#1a73e8] dark:ring-offset-[#161b22]'
-                      : ''
-                  }`}
-                >
-                  {isSelected && (
-                    <Check
-                      className={`w-3.5 h-3.5 ${
-                        preset.bg === 'clear'
-                          ? 'text-slate-700 dark:text-slate-200'
-                          : 'text-white'
-                      }`}
-                    />
-                  )}
-                </button>
-              );
-            })}
+                  onDeleteColor={(hex) => onDeleteCustomColor?.(hex)}
+                  preventFocusSteal
+                />
+
+                <CustomColorSaveRow
+                  label="Custom cell color"
+                  value={activeCellBg === 'clear' ? '#1a73e8' : activeCellBg}
+                  savedColors={savedColors}
+                  onChange={(hex) => {
+                    applyTableCellColor(editor, hex);
+                    setActiveCellBg(hex);
+                  }}
+                  onSaveColor={(hex) => onSaveCustomColor?.(hex)}
+                  preventFocusSteal
+                />
+              </div>
+            )}
           </div>
 
           {/* Merge / Split cells */}

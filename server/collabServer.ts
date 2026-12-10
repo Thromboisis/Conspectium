@@ -53,6 +53,7 @@ export type WorkspaceBroadcastEvent =
   | { type: 'pages:deleted'; ids: string[] }
   | { type: 'styles:updated'; profile: unknown }
   | { type: 'snippets:updated'; snippets: unknown[] }
+  | { type: 'saved-colors:updated'; savedColors: string[] }
   | { type: 'workspace:meta-updated'; profile: unknown }
   | { type: 'project:switched'; projectKey: string };
 

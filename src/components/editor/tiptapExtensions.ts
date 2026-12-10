@@ -23,6 +23,7 @@ import {
   type MediaAlignPreset,
   type MediaWidthPreset,
 } from '../../lib/wikiUtils';
+import { isCellColorDark, parseCssColorToHex } from '../../types/wiki';
 import { MediaImageNodeView, MediaVideoNodeView } from './MediaNodeViews';
 
 declare module '@tiptap/core' {
@@ -1372,7 +1373,7 @@ export function resetTableSizes(editor: Editor): void {
 
 /**
  * Styled Table Header cell supporting customizable background colors
- * (defaults to Royal Blue #1a73e8 with crisp white bold text).
+ * (defaults to Royal Blue #1a73e8 with auto-contrasted text).
  */
 export const StyledTableHeader = TableHeader.extend({
   addAttributes() {
@@ -1382,9 +1383,11 @@ export const StyledTableHeader = TableHeader.extend({
         default: '#1a73e8',
         parseHTML: (element) => {
           const explicit = element.getAttribute('data-header-bg');
-          if (explicit) return explicit;
+          if (explicit === 'clear') return 'clear';
+          if (explicit) return parseCssColorToHex(explicit) || explicit;
           const inlineBg = element.style?.backgroundColor;
-          if (inlineBg) return inlineBg;
+          if (inlineBg === 'transparent' || inlineBg === 'rgba(0, 0, 0, 0)') return 'clear';
+          if (inlineBg) return parseCssColorToHex(inlineBg) || inlineBg;
           return '#1a73e8';
         },
         renderHTML: (attributes) => {
@@ -1395,9 +1398,11 @@ export const StyledTableHeader = TableHeader.extend({
               style: 'background-color: transparent;',
             };
           }
+          const hex = parseCssColorToHex(bg) || String(bg);
+          const textColor = isCellColorDark(hex) ? '#ffffff' : '#0f172a';
           return {
-            'data-header-bg': bg,
-            style: `background-color: ${bg}; color: #ffffff;`,
+            'data-header-bg': hex,
+            style: `background-color: ${hex}; color: ${textColor};`,
           };
         },
       },
@@ -1405,7 +1410,126 @@ export const StyledTableHeader = TableHeader.extend({
   },
 });
 
-export const StyledTableCell = TableCell.extend({});
+export const StyledTableCell = TableCell.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      cellBg: {
+        default: null,
+        parseHTML: (element) => {
+          const explicit = element.getAttribute('data-cell-bg');
+          if (explicit === 'clear') return null;
+          if (explicit) return parseCssColorToHex(explicit) || explicit;
+          const inlineBg = element.style?.backgroundColor;
+          if (inlineBg && inlineBg !== 'transparent' && inlineBg !== 'rgba(0, 0, 0, 0)') {
+            return parseCssColorToHex(inlineBg) || inlineBg;
+          }
+          return null;
+        },
+        renderHTML: (attributes) => {
+          const raw = attributes.cellBg;
+          if (!raw || raw === 'clear') {
+            return {};
+          }
+          const hex = parseCssColorToHex(raw) || String(raw);
+          const textColor = isCellColorDark(hex) ? '#ffffff' : '#0f172a';
+          return {
+            'data-cell-bg': hex,
+            style: `background-color: ${hex}; color: ${textColor};`,
+          };
+        },
+      },
+    };
+  },
+});
+
+/**
+ * Applies a cell background color to the currently selected cells (or active cell at cursor).
+ * Supports both tableHeader (`<th>`) and tableCell (`<td>`) nodes, plus `'clear'` to reset.
+ */
+export function applyTableCellColor(editor: Editor, colorBg: string): void {
+  const { state, view } = editor;
+  const { selection } = state;
+  const tr = state.tr;
+
+  if (selection instanceof CellSelection) {
+    selection.forEachCell((node, pos) => {
+      if (node.type.name === 'tableHeader') {
+        tr.setNodeMarkup(pos, undefined, {
+          ...node.attrs,
+          headerBg: colorBg,
+        });
+      } else if (node.type.name === 'tableCell') {
+        tr.setNodeMarkup(pos, undefined, {
+          ...node.attrs,
+          cellBg: colorBg === 'clear' ? null : colorBg,
+        });
+      }
+    });
+  } else {
+    const { $from } = selection;
+    for (let depth = $from.depth; depth > 0; depth--) {
+      const node = $from.node(depth);
+      if (node.type.name === 'tableHeader') {
+        tr.setNodeMarkup($from.before(depth), undefined, {
+          ...node.attrs,
+          headerBg: colorBg,
+        });
+        break;
+      }
+      if (node.type.name === 'tableCell') {
+        tr.setNodeMarkup($from.before(depth), undefined, {
+          ...node.attrs,
+          cellBg: colorBg === 'clear' ? null : colorBg,
+        });
+        break;
+      }
+    }
+  }
+
+  if (tr.docChanged) {
+    view.dispatch(tr);
+  }
+}
+
+/**
+ * Reads the active cell's current background color (`#rrggbb` or `'clear'`).
+ */
+export function getActiveTableCellColor(editor: Editor): string {
+  const { selection } = editor.state;
+  const $pos = selection instanceof CellSelection ? selection.$anchorCell : selection.$from;
+
+  for (let depth = $pos.depth; depth >= 0; depth--) {
+    const node = $pos.node(depth);
+    if (node.type.name === 'tableHeader') {
+      const raw = node.attrs.headerBg;
+      if (raw === 'clear') return 'clear';
+      return parseCssColorToHex(raw) || '#1a73e8';
+    }
+    if (node.type.name === 'tableCell') {
+      const raw = node.attrs.cellBg;
+      if (!raw || raw === 'clear') return 'clear';
+      return parseCssColorToHex(raw) || String(raw);
+    }
+  }
+
+  // Fallback check if $anchorCell points directly before a cell node
+  if (selection instanceof CellSelection) {
+    const cellNode = selection.$anchorCell.nodeAfter;
+    if (cellNode?.type.name === 'tableHeader') {
+      return cellNode.attrs.headerBg === 'clear'
+        ? 'clear'
+        : parseCssColorToHex(cellNode.attrs.headerBg) || '#1a73e8';
+    }
+    if (cellNode?.type.name === 'tableCell') {
+      return cellNode.attrs.cellBg
+        ? parseCssColorToHex(cellNode.attrs.cellBg) || String(cellNode.attrs.cellBg)
+        : 'clear';
+    }
+  }
+
+  return 'clear';
+}
 
 /**
  * Applies a header background swatch to every TableHeader cell inside the currently active table.

@@ -33,6 +33,7 @@ import {
   deleteAiChatSession,
   deleteAiInlineHistoryEntry,
   deletePages,
+  deleteServerColor,
   deleteServerCustomTheme,
   deleteSnippet,
   deployExampleProject,
@@ -40,6 +41,7 @@ import {
   getPage,
   getServerCustomThemes,
   getServerDefaultTheme,
+  getServerSavedColors,
   isDataDirLockedByEnv,
   isValidMediaFilename,
   listAiChatSessions,
@@ -53,6 +55,7 @@ import {
   resolveMediaFilePath,
   saveAiChatSession,
   saveMediaFile,
+  saveServerColor,
   saveServerCustomTheme,
   saveSnippet,
   setProjectFolder,
@@ -282,6 +285,7 @@ export async function startCodexiaServer(
       desktopManaged: true,
       defaultTheme: getServerDefaultTheme(),
       customThemes: getServerCustomThemes(),
+      savedColors: getServerSavedColors(),
       defaultStyleSetId,
       dataDir: '',
       dataDirLocked: true,
@@ -325,6 +329,7 @@ export async function startCodexiaServer(
         desktopManaged: true,
         defaultTheme: getServerDefaultTheme(),
         customThemes: getServerCustomThemes(),
+        savedColors: getServerSavedColors(),
         envFilePath: '',
         ai: getActiveAiInfo(),
       });
@@ -418,6 +423,35 @@ export async function startCodexiaServer(
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to delete snippet.',
+      });
+    }
+  });
+
+  app.post('/api/saved-colors', requireAppAuth, (req, res) => {
+    try {
+      const { color } = req.body as { color?: string };
+      const savedColors = saveServerColor(color);
+      collabServer.broadcastWorkspaceEvent({ type: 'saved-colors:updated', savedColors });
+      res.json({ savedColors });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to save custom color.',
+      });
+    }
+  });
+
+  app.delete('/api/saved-colors', requireAppAuth, (req, res) => {
+    try {
+      const rawColor =
+        typeof req.query?.color === 'string'
+          ? req.query.color
+          : (req.body as { color?: string } | undefined)?.color;
+      const savedColors = deleteServerColor(rawColor);
+      collabServer.broadcastWorkspaceEvent({ type: 'saved-colors:updated', savedColors });
+      res.json({ ok: true, savedColors });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete custom color.',
       });
     }
   });
