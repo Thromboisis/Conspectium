@@ -1073,7 +1073,7 @@ export async function startCodexiaServer(
               : 'Cursor is placed in the page body where new content will be inserted.',
             `Author instruction: ${instruction.slice(0, 2000)}`,
           ].join('\n\n')
-        : `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${trimmedSelection.slice(0, 40000)}\n"""\n\nAuthor instruction: ${instruction.slice(0, 2000)}`;
+        : `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${trimmedSelection.slice(0, 150000)}\n"""\n\nAuthor instruction: ${instruction.slice(0, 2000)}`;
 
       const aiInfo = getActiveAiInfo();
       const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;

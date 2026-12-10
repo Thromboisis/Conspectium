@@ -70,11 +70,11 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const CURRENT_PAGE_MAX_CHARS = 60000;
-const PINNED_PAGE_MAX_CHARS = 20000;
-const PINNED_TOTAL_MAX_CHARS = 45000;
-const REQUESTED_PAGE_MAX_CHARS = 20000;
-const REQUESTED_TOTAL_MAX_CHARS = 50000;
+const CURRENT_PAGE_MAX_CHARS = 150000;
+const PINNED_PAGE_MAX_CHARS = 25000;
+const PINNED_TOTAL_MAX_CHARS = 55000;
+const REQUESTED_PAGE_MAX_CHARS = 25000;
+const REQUESTED_TOTAL_MAX_CHARS = 60000;
 
 function decodeHtmlEntities(text: string): string {
   return text
@@ -815,14 +815,18 @@ export function buildLocalContextualWikiContext(params: {
   const matchedSources: ContextualSourceMatch[] = [...pinnedSources];
 
   for (const item of selected) {
-    if (remainingBudget <= 200) break;
     const isCurrent = item.doc.page.id === currentPageId;
-    const perPageCap = isCurrent ? 24000 : broadAudit ? 3000 : 6000;
+    if (!isCurrent && remainingBudget <= 200) break;
+    const perPageCap = isCurrent ? CURRENT_PAGE_MAX_CHARS : broadAudit ? 3000 : 6000;
     const text = htmlToStructuredAiText(item.doc.page.contentHtml, item.doc.page.plainText || '');
-    const take = Math.min(text.length, perPageCap, remainingBudget);
+    const take = isCurrent
+      ? Math.min(text.length, perPageCap)
+      : Math.min(text.length, perPageCap, remainingBudget);
     const snippet = truncateWithNotice(text, take);
     excerptBlocks.push(`--- [${item.doc.pagePath}] ---\n${snippet}`);
-    remainingBudget -= take;
+    if (!isCurrent) {
+      remainingBudget -= take;
+    }
     matchedSources.push({
       id: item.doc.page.id,
       title: item.doc.page.title,

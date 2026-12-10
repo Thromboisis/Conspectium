@@ -1525,9 +1525,11 @@ export default function App() {
     );
   }
 
-  const wordCount = activePage?.plainText
-    ? activePage.plainText.trim().split(/\s+/).filter(Boolean).length
+  const trimmedPlainText = activePage?.plainText ? activePage.plainText.trim() : '';
+  const wordCount = trimmedPlainText
+    ? trimmedPlainText.split(/\s+/).filter(Boolean).length
     : 0;
+  const charCount = trimmedPlainText.length;
 
   return (
     <div className="h-screen w-screen overflow-hidden flex cx-canvas">
@@ -1778,7 +1780,13 @@ export default function App() {
                       <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs codexia-page-meta">
                         <span>{activePage.kind === 'collection' ? 'Collection' : 'Lore Page'}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">{wordCount} words</span>
+                        <span className="font-mono tabular-nums">
+                          {wordCount.toLocaleString()} {wordCount === 1 ? 'word' : 'words'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          {charCount.toLocaleString()} {charCount === 1 ? 'char' : 'chars'}
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums">
                           Saved {formatRelativeTime(activePage.updatedAt)}
