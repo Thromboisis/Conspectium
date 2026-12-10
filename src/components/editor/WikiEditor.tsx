@@ -58,6 +58,7 @@ import {
   PaintBucket,
   Plus,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Rows3,
   Search,
@@ -428,6 +429,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const [inlineInstruction, setInlineInstruction] = useState('');
   const [inlineLoading, setInlineLoading] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
+  const [lastFailedInlinePrompt, setLastFailedInlinePrompt] = useState<string | null>(null);
   const [diffPreview, setDiffPreview] = useState<InlineDiffPreview | null>(null);
 
   // Inline Ask AI history browser state
@@ -1267,6 +1269,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       setTriggerMenu(null);
       setInlineInstruction('');
       setInlineError(null);
+      setLastFailedInlinePrompt(null);
       setDiffPreview(null);
     },
     [editor]
@@ -1278,6 +1281,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     if (!promptToRun || !inlineSelectionRange) return;
     setInlineLoading(true);
     setInlineError(null);
+    setLastFailedInlinePrompt(null);
     try {
       const result = await requestAiInlineRewrite({
         selectedText: inlineSelectionRange.text,
@@ -1305,6 +1309,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       });
     } catch (err) {
       setInlineError(err instanceof Error ? err.message : 'Failed to reach AI provider.');
+      setLastFailedInlinePrompt(promptToRun);
     } finally {
       setInlineLoading(false);
     }
@@ -2826,6 +2831,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                 setInlineHistoryOpen(false);
                 setDiffPreview(null);
                 setInlineError(null);
+                setLastFailedInlinePrompt(null);
               }}
               className="absolute top-3 right-3 z-10 p-1.5 rounded-md cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
               aria-label="Close inline AI panel"
@@ -3179,7 +3185,24 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                 </div>
 
                 {inlineError && (
-                  <p className="mt-3 text-xs text-red-600 dark:text-red-400">{inlineError}</p>
+                  <div className="mt-3 p-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+                    <span className="leading-relaxed flex-1 min-w-[180px]">{inlineError}</span>
+                    {(inlineInstruction.trim() || lastFailedInlinePrompt) && (
+                      <button
+                        type="button"
+                        disabled={inlineLoading}
+                        onClick={() =>
+                          void runInlineGemini(
+                            inlineInstruction.trim() || lastFailedInlinePrompt || undefined
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[28px]"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Retry</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </>
             ) : (

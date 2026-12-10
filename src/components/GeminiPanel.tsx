@@ -91,6 +91,17 @@ function formatCharEstimate(chars: number): string {
   return `${chars} chars`;
 }
 
+type FailedAiAction =
+  | { kind: 'chat'; history: ChatMessage[] }
+  | {
+      kind: 'lookup';
+      pendingMsg: ChatMessage;
+      historyWithoutPending: ChatMessage[];
+      decision: 'send-selected' | 'summaries-only';
+      chosenIds: string[];
+    }
+  | { kind: 'refresh-index' };
+
 export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   open,
   desktopWidth,
@@ -131,6 +142,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [loadingStage, setLoadingStage] = useState('Reviewing summarized lore index…');
   const [error, setError] = useState<string | null>(null);
+  const [lastFailedAction, setLastFailedAction] = useState<FailedAiAction | null>(null);
   const [insertedId, setInsertedId] = useState<string | null>(null);
   const [confirmReplaceMsgId, setConfirmReplaceMsgId] = useState<string | null>(null);
   const [replacedId, setReplacedId] = useState<string | null>(null);
@@ -205,7 +217,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     if (activeTab === 'chat') {
       scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages, loading, activeTab]);
+  }, [messages, loading, error, activeTab]);
 
   useEffect(() => {
     if (!open) return;
@@ -238,6 +250,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     setMessages([]);
     setSelectedLookupIds({});
     setError(null);
+    setLastFailedAction(null);
     setCreatingForMsgId(null);
     setConfirmReplaceMsgId(null);
     setActiveTab('chat');
@@ -248,6 +261,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     setMessages(session.messages);
     setSelectedLookupIds({});
     setError(null);
+    setLastFailedAction(null);
     setCreatingForMsgId(null);
     setConfirmReplaceMsgId(null);
     setActiveTab('chat');
@@ -333,6 +347,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     setIndexingBusy(true);
     setIndexNotice(null);
     setError(null);
+    setLastFailedAction(null);
     try {
       const res = await refreshAiLoreIndex(false);
       setIndexStatus(res.status);
@@ -344,28 +359,13 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
       setTimeout(() => setIndexNotice(null), 3500);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not refresh AI summaries.');
+      setLastFailedAction({ kind: 'refresh-index' });
     } finally {
       setIndexingBusy(false);
     }
   };
 
-  const handleSend = async (overrideText?: string) => {
-    const text = (overrideText ?? input).trim();
-    if (!text || loading) return;
-
-    const userMsg: ChatMessage = {
-      id: `msg-${Date.now()}-u`,
-      role: 'user',
-      content: text,
-      createdAt: Date.now(),
-      usedFullWikiContext: useFullWikiContext,
-    };
-
-    // Clear any unresolved old approval cards when user starts a new message
-    const baseMessages = messages.filter((m) => !m.pendingLookup);
-    const nextHistory = [...baseMessages, userMsg];
-    setMessages(nextHistory);
-    setInput('');
+  const runChatRequest = async (history: ChatMessage[]) => {
     setLoading(true);
     setLoadingStage(
       useFullWikiContext
@@ -375,10 +375,11 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         : 'Drafting response…'
     );
     setError(null);
+    setLastFailedAction(null);
 
     try {
       const result = await sendAiChat({
-        messages: nextHistory,
+        messages: history,
         currentPage,
         useFullWikiContext,
         lookupMode,
@@ -402,7 +403,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           fullWikiChars: result.fullWikiChars,
           pendingLookup: result.lookupRequest,
         };
-        setMessages((prev) => [...prev, approvalMsg]);
+        setMessages([...history, approvalMsg]);
       } else {
         const assistantMsg: ChatMessage = {
           id: `msg-${Date.now()}-a`,
@@ -417,7 +418,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           lookupReason: result.lookupReason,
           autoFetchedCount: result.autoFetchedCount,
         };
-        const updatedMessages = [...nextHistory, assistantMsg];
+        const updatedMessages = [...history, assistantMsg];
         setMessages(updatedMessages);
         void persistConversation(updatedMessages, {
           model: result.model,
@@ -426,9 +427,30 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reach AI provider right now.');
+      setLastFailedAction({ kind: 'chat', history });
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSend = async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim();
+    if (!text || loading) return;
+
+    const userMsg: ChatMessage = {
+      id: `msg-${Date.now()}-u`,
+      role: 'user',
+      content: text,
+      createdAt: Date.now(),
+      usedFullWikiContext: useFullWikiContext,
+    };
+
+    // Clear any unresolved old approval cards when user starts a new message
+    const baseMessages = messages.filter((m) => !m.pendingLookup);
+    const nextHistory = [...baseMessages, userMsg];
+    setMessages(nextHistory);
+    setInput('');
+    await runChatRequest(nextHistory);
   };
 
   const toggleLookupPage = (msgId: string, pageId: string) => {
@@ -441,13 +463,13 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     });
   };
 
-  const handleResolveLookup = async (
+  const executeResolveLookup = async (
     pendingMsg: ChatMessage,
-    decision: 'send-selected' | 'summaries-only'
+    historyWithoutPending: ChatMessage[],
+    decision: 'send-selected' | 'summaries-only',
+    chosenIds: string[]
   ) => {
-    if (loading || !pendingMsg.pendingLookup) return;
-    const chosenIds =
-      decision === 'send-selected' ? selectedLookupIds[pendingMsg.id] || [] : [];
+    if (!pendingMsg.pendingLookup) return;
     const skipLookup = decision === 'summaries-only' || chosenIds.length === 0;
 
     setLoading(true);
@@ -457,8 +479,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         : `Sending ${chosenIds.length} full ${chosenIds.length === 1 ? 'page' : 'pages'} & drafting…`
     );
     setError(null);
-
-    const historyWithoutPending = messages.filter((m) => m.id !== pendingMsg.id);
+    setLastFailedAction(null);
 
     try {
       const result = await sendAiChat({
@@ -493,8 +514,42 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to complete lookup request.');
+      setLastFailedAction({
+        kind: 'lookup',
+        pendingMsg,
+        historyWithoutPending,
+        decision,
+        chosenIds,
+      });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResolveLookup = async (
+    pendingMsg: ChatMessage,
+    decision: 'send-selected' | 'summaries-only'
+  ) => {
+    if (loading || !pendingMsg.pendingLookup) return;
+    const chosenIds =
+      decision === 'send-selected' ? selectedLookupIds[pendingMsg.id] || [] : [];
+    const historyWithoutPending = messages.filter((m) => m.id !== pendingMsg.id);
+    await executeResolveLookup(pendingMsg, historyWithoutPending, decision, chosenIds);
+  };
+
+  const handleRetryFailedAction = async () => {
+    if (!lastFailedAction || loading || indexingBusy) return;
+    if (lastFailedAction.kind === 'chat') {
+      await runChatRequest(lastFailedAction.history);
+    } else if (lastFailedAction.kind === 'lookup') {
+      await executeResolveLookup(
+        lastFailedAction.pendingMsg,
+        lastFailedAction.historyWithoutPending,
+        lastFailedAction.decision,
+        lastFailedAction.chosenIds
+      );
+    } else if (lastFailedAction.kind === 'refresh-index') {
+      await handleRefreshAiSummaries();
     }
   };
 
@@ -1499,8 +1554,31 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           )}
 
           {error && (
-            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
-              {error}
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300 space-y-2">
+              <p className="leading-relaxed">{error}</p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setLastFailedAction(null);
+                  }}
+                  className="px-2 py-1 text-[11px] font-medium rounded-md text-red-700/80 dark:text-red-300/80 hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors"
+                >
+                  Dismiss
+                </button>
+                {lastFailedAction && (
+                  <button
+                    type="button"
+                    disabled={loading || indexingBusy}
+                    onClick={() => void handleRetryFailedAction()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 transition-colors min-h-[28px]"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Retry</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
