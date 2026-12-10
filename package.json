@@ -1,7 +1,7 @@
 {
   "name": "conspectium",
   "private": true,
-  "version": "1.36.0",
+  "version": "1.37.0",
   "description": "Local-first worldbuilding wiki and AI co-writer",
   "license": "MIT",
   "repository": {

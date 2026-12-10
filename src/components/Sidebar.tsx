@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   FilePlus2,
   FileUp,
   FolderPlus,
@@ -21,7 +23,63 @@ import {
   type WikiTreeNode,
 } from '../types/wiki';
 
+const SIDEBAR_EXPANDED_IDS_PREFIX = 'conspectium_sidebar_expanded_v1:';
+const SIDEBAR_SCROLL_TOP_PREFIX = 'conspectium_sidebar_scroll_v1:';
+
+function readSavedExpandedIds(projectKey: string): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(`${SIDEBAR_EXPANDED_IDS_PREFIX}${projectKey || 'default'}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return {};
+    const next: Record<string, boolean> = {};
+    for (const id of parsed) {
+      if (typeof id === 'string' && id.trim().length > 0) {
+        next[id] = true;
+      }
+    }
+    return next;
+  } catch {
+    return {};
+  }
+}
+
+function writeSavedExpandedIds(projectKey: string, expandedIds: Record<string, boolean>): void {
+  try {
+    const list = Object.keys(expandedIds).filter((id) => Boolean(expandedIds[id]));
+    localStorage.setItem(
+      `${SIDEBAR_EXPANDED_IDS_PREFIX}${projectKey || 'default'}`,
+      JSON.stringify(list)
+    );
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+function readSavedSidebarScrollTop(projectKey: string): number {
+  try {
+    const raw = localStorage.getItem(`${SIDEBAR_SCROLL_TOP_PREFIX}${projectKey || 'default'}`);
+    if (!raw) return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeSavedSidebarScrollTop(projectKey: string, scrollTop: number): void {
+  try {
+    localStorage.setItem(
+      `${SIDEBAR_SCROLL_TOP_PREFIX}${projectKey || 'default'}`,
+      String(Math.max(0, Math.round(scrollTop)))
+    );
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
 interface SidebarProps {
+  projectKey: string;
   workspaceName: string;
   passwordProtected: boolean;
   pages: WikiPage[];
@@ -44,6 +102,7 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  projectKey,
   workspaceName,
   passwordProtected,
   pages,
@@ -65,7 +124,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLockWorkspace,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>(() =>
+    readSavedExpandedIds(projectKey)
+  );
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{
     id: string;
@@ -73,7 +134,78 @@ export const Sidebar: React.FC<SidebarProps> = ({
   } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const desktopListRef = useRef<HTMLDivElement | null>(null);
+  const mobileListRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollTopRef = useRef<number>(readSavedSidebarScrollTop(projectKey));
+  const scrollPersistTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    writeSavedExpandedIds(projectKey, expandedIds);
+  }, [projectKey, expandedIds]);
+
+  useLayoutEffect(() => {
+    const targetTop = savedScrollTopRef.current;
+    if (targetTop <= 0) return;
+    if (desktopListRef.current) {
+      desktopListRef.current.scrollTop = targetTop;
+    }
+  }, [projectKey]);
+
+  useLayoutEffect(() => {
+    if (!mobileOpen) return;
+    const targetTop = savedScrollTopRef.current;
+    if (targetTop > 0 && mobileListRef.current) {
+      mobileListRef.current.scrollTop = targetTop;
+    }
+  }, [mobileOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollPersistTimerRef.current !== null) {
+        window.clearTimeout(scrollPersistTimerRef.current);
+      }
+      writeSavedSidebarScrollTop(projectKey, savedScrollTopRef.current);
+    };
+  }, [projectKey]);
+
+  const handleListScroll = useCallback(
+    (scrollTop: number) => {
+      savedScrollTopRef.current = Math.max(0, Math.round(scrollTop));
+      if (scrollPersistTimerRef.current !== null) {
+        window.clearTimeout(scrollPersistTimerRef.current);
+      }
+      scrollPersistTimerRef.current = window.setTimeout(() => {
+        scrollPersistTimerRef.current = null;
+        writeSavedSidebarScrollTop(projectKey, savedScrollTopRef.current);
+      }, 150);
+    },
+    [projectKey]
+  );
+
   const tree = useMemo(() => buildPageTree(pages), [pages]);
+
+  const expandableParentIds = useMemo(() => {
+    const ids: string[] = [];
+    const walk = (nodes: WikiTreeNode[]) => {
+      for (const node of nodes) {
+        if (node.children.length > 0) {
+          ids.push(node.page.id);
+          walk(node.children);
+        }
+      }
+    };
+    walk(tree);
+    return ids;
+  }, [tree]);
+
+  const expandedParentCount = useMemo(
+    () => expandableParentIds.filter((id) => Boolean(expandedIds[id])).length,
+    [expandableParentIds, expandedIds]
+  );
+
+  const allExpanded =
+    expandableParentIds.length > 0 && expandedParentCount === expandableParentIds.length;
+  const allCollapsed = expandedParentCount === 0;
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -94,8 +226,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
       });
   }, [pages, searchQuery]);
 
-  const toggleCollapse = (id: string) => {
-    setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => {
+      if (prev[id]) {
+        const { [id]: _removed, ...rest } = prev;
+        return rest;
+      }
+      return { ...prev, [id]: true };
+    });
+  };
+
+  const handleExpandAll = () => {
+    const next: Record<string, boolean> = {};
+    for (const id of expandableParentIds) {
+      next[id] = true;
+    }
+    setExpandedIds(next);
+  };
+
+  const handleCollapseAll = () => {
+    setExpandedIds({});
   };
 
   const handleDragStart = (e: React.DragEvent, id: string) => {
@@ -125,7 +275,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       const pos = dropTarget?.id === targetId ? dropTarget.position : 'inside';
       onMovePage(sourceId, targetId, pos);
       if (pos === 'inside') {
-        setCollapsedIds((prev) => ({ ...prev, [targetId]: false }));
+        setExpandedIds((prev) => ({ ...prev, [targetId]: true }));
       }
     }
     setDraggedId(null);
@@ -146,7 +296,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const { page, children, depth } = node;
     const isActive = page.id === activePageId;
     const hasChildren = children.length > 0;
-    const isCollapsed = Boolean(collapsedIds[page.id]);
+    const isExpanded = Boolean(expandedIds[page.id]);
+    const isCollapsed = !isExpanded;
     const isDropHere = dropTarget?.id === page.id;
 
     return (
@@ -196,13 +347,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              if (hasChildren) toggleCollapse(page.id);
+              if (hasChildren) toggleExpand(page.id);
             }}
             className={`w-5 h-5 flex items-center justify-center rounded shrink-0 ${
               hasChildren
                 ? 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
                 : 'opacity-0 pointer-events-none'
             }`}
+            aria-expanded={hasChildren ? isExpanded : undefined}
             aria-label={isCollapsed ? 'Expand sub-pages' : 'Collapse sub-pages'}
           >
             {isCollapsed ? (
@@ -222,7 +374,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => {
-                setCollapsedIds((prev) => ({ ...prev, [page.id]: false }));
+                setExpandedIds((prev) => ({ ...prev, [page.id]: true }));
                 onCreatePage(page.id, 'page');
               }}
               className="p-1 rounded hover:bg-slate-300/60 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400"
@@ -266,7 +418,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const sidebarContent = (
+  const renderSidebarContent = (listRef: React.RefObject<HTMLDivElement | null>) => (
     <div className="flex flex-col h-full cx-sidebar border-r cx-border">
       {/* Workspace Header */}
       <div className="cx-sidebar-hdr px-4 py-3.5 flex items-center justify-between gap-2 border-b cx-border">
@@ -311,7 +463,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Tree or Search Results */}
-      <div className="cx-sidebar-list flex-1 overflow-y-auto px-2 py-1 space-y-0.5">
+      <div
+        ref={listRef}
+        onScroll={(e) => handleListScroll(e.currentTarget.scrollTop)}
+        className="cx-sidebar-list flex-1 overflow-y-auto px-2 py-1 space-y-0.5"
+      >
         {searchQuery.trim() ? (
           <div className="space-y-1 px-1">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1.5 py-1 font-mono tabular-nums">
@@ -351,22 +507,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         ) : (
           <>
-            <div className="flex items-center justify-between px-2.5 py-1.5">
-              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Collections &amp; Pages · <span className="font-mono tabular-nums">{pages.length}</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenImport();
-                  onCloseMobile();
-                }}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-[var(--cx-accent)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-                title="Import .docx, .md, .txt, .html, or .rtf files as pages"
-              >
-                <FileUp className="w-3 h-3" />
-                <span>Import</span>
-              </button>
+            <div className="px-2.5 pt-1.5 pb-1 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                  Collections &amp; Pages ·{' '}
+                  <span className="font-mono tabular-nums">{pages.length}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenImport();
+                    onCloseMobile();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-[var(--cx-accent)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+                  title="Import .docx, .md, .txt, .html, or .rtf files as pages"
+                >
+                  <FileUp className="w-3 h-3" />
+                  <span>Import</span>
+                </button>
+              </div>
+
+              {expandableParentIds.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleExpandAll}
+                    disabled={allExpanded}
+                    title="Expand all collections and nested pages"
+                    className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md border cx-border cx-canvas text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-[var(--cx-heading)] hover:border-[var(--cx-accent)]/50 disabled:opacity-40 disabled:pointer-events-none transition-colors whitespace-nowrap"
+                  >
+                    <ChevronsUpDown className="w-3 h-3 shrink-0" />
+                    <span className="truncate">Expand all</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCollapseAll}
+                    disabled={allCollapsed}
+                    title="Collapse all collections and nested pages"
+                    className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md border cx-border cx-canvas text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-[var(--cx-heading)] hover:border-[var(--cx-accent)]/50 disabled:opacity-40 disabled:pointer-events-none transition-colors whitespace-nowrap"
+                  >
+                    <ChevronsDownUp className="w-3 h-3 shrink-0" />
+                    <span className="truncate">Collapse all</span>
+                  </button>
+                </div>
+              )}
             </div>
             {tree.map((node) => renderNode(node))}
 
@@ -451,7 +635,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             isResizing ? 'transition-none' : 'transition-transform duration-300 ease-in-out'
           } ${desktopOpen ? 'translate-x-0' : '-translate-x-full'}`}
         >
-          {sidebarContent}
+          {renderSidebarContent(desktopListRef)}
           <div
             role="separator"
             aria-orientation="vertical"
@@ -512,7 +696,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             mobileOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
-          {sidebarContent}
+          {renderSidebarContent(mobileListRef)}
         </aside>
       </div>
     </>

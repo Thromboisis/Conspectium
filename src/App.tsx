@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -119,6 +119,15 @@ const AI_MODEL_STORAGE_KEY = 'codexia_ai_model_v1';
 const PINNED_CONTEXT_PAGES_PREFIX = 'codexia_pinned_context_pages_v1:';
 const LEFT_SIDEBAR_WIDTH_KEY = 'codexia_left_sidebar_width_v1';
 const RIGHT_PANEL_WIDTH_KEY = 'codexia_right_panel_width_v1';
+const SIDEBAR_DESKTOP_OPEN_KEY = 'codexia_sidebar_desktop_open_v1';
+const LAST_ACTIVE_PAGE_PREFIX = 'codexia_last_active_page_v1:';
+const PAGE_SCROLL_POSITIONS_PREFIX = 'codexia_page_scroll_v1:';
+const MAX_SAVED_PAGE_SCROLLS = 200;
+
+interface SavedPageScrollEntry {
+  top: number;
+  updatedAt: number;
+}
 
 const DEFAULT_LEFT_SIDEBAR_WIDTH = 272;
 const MIN_LEFT_SIDEBAR_WIDTH = 210;
@@ -249,6 +258,85 @@ function readPinnedContextPages(key: string): string[] {
   }
 }
 
+function readSavedBoolean(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore storage restrictions
+  }
+  return fallback;
+}
+
+function readLastActivePageId(projectKey: string): string | null {
+  try {
+    const raw = localStorage.getItem(`${LAST_ACTIVE_PAGE_PREFIX}${projectKey || 'default'}`)?.trim();
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastActivePageId(projectKey: string, pageId: string | null): void {
+  try {
+    const storageKey = `${LAST_ACTIVE_PAGE_PREFIX}${projectKey || 'default'}`;
+    if (pageId) {
+      localStorage.setItem(storageKey, pageId);
+    } else {
+      localStorage.removeItem(storageKey);
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+function readSavedPageScrollPositions(
+  projectKey: string
+): Record<string, SavedPageScrollEntry> {
+  try {
+    const raw = localStorage.getItem(
+      `${PAGE_SCROLL_POSITIONS_PREFIX}${projectKey || 'default'}`
+    );
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const next: Record<string, SavedPageScrollEntry> = {};
+    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!id || !value || typeof value !== 'object') continue;
+      const obj = value as { top?: unknown; updatedAt?: unknown };
+      const top = typeof obj.top === 'number' && Number.isFinite(obj.top) ? Math.round(obj.top) : 0;
+      const updatedAt =
+        typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0;
+      if (top > 2) {
+        next[id] = { top, updatedAt };
+      }
+    }
+    return next;
+  } catch {
+    return {};
+  }
+}
+
+function writeSavedPageScrollPositions(
+  projectKey: string,
+  map: Record<string, SavedPageScrollEntry>
+): void {
+  try {
+    const entries = Object.entries(map)
+      .filter(([, entry]) => entry && Number.isFinite(entry.top) && entry.top > 2)
+      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      .slice(0, MAX_SAVED_PAGE_SCROLLS);
+    const trimmed = Object.fromEntries(entries);
+    localStorage.setItem(
+      `${PAGE_SCROLL_POSITIONS_PREFIX}${projectKey || 'default'}`,
+      JSON.stringify(trimmed)
+    );
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
 export default function App() {
   const [serverDefaultTheme, setServerDefaultTheme] = useState<ThemeId>('dark');
   const [serverCustomThemes, setServerCustomThemes] = useState<CustomThemeDefinition[]>([]);
@@ -294,7 +382,9 @@ export default function App() {
   const [revisions, setRevisions] = useState<PageRevision[]>([]);
 
   // Panels & modals
-  const [sidebarDesktopOpen, setSidebarDesktopOpen] = useState(true);
+  const [sidebarDesktopOpen, setSidebarDesktopOpen] = useState<boolean>(() =>
+    readSavedBoolean(SIDEBAR_DESKTOP_OPEN_KEY, true)
+  );
   const [sidebarMobileOpen, setSidebarMobileOpen] = useState(false);
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [leftSidebarWidth, setLeftSidebarWidth] = useState<number>(() =>
@@ -344,6 +434,11 @@ export default function App() {
   const workspaceSocketRef = useRef<CodexiaWorkspaceSocket | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const titleTimerRef = useRef<number | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
+  const pageScrollMapRef = useRef<Record<string, SavedPageScrollEntry>>({});
+  const scrollSaveTimerRef = useRef<number | null>(null);
+  const activeScrollOwnerRef = useRef<string | null>(null);
+  const scrollProjectKeyRef = useRef<string>('');
   const dragStateRef = useRef<{
     side: 'left' | 'right';
     startX: number;
@@ -411,6 +506,78 @@ export default function App() {
       // ignore
     }
   }, [rightPanelWidth]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_DESKTOP_OPEN_KEY, String(sidebarDesktopOpen));
+    } catch {
+      // ignore
+    }
+  }, [sidebarDesktopOpen]);
+
+  const flushPageScrollPositions = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+    writeSavedPageScrollPositions(scrollProjectKeyRef.current, pageScrollMapRef.current);
+  }, []);
+
+  const schedulePersistPageScrollPositions = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current);
+    }
+    scrollSaveTimerRef.current = window.setTimeout(() => {
+      scrollSaveTimerRef.current = null;
+      writeSavedPageScrollPositions(scrollProjectKeyRef.current, pageScrollMapRef.current);
+    }, 150);
+  }, []);
+
+  const captureCurrentPageScroll = useCallback(() => {
+    const currentId = activePageIdRef.current;
+    const el = mainScrollRef.current;
+    if (!currentId || !el || activeScrollOwnerRef.current !== currentId) return;
+    const top = Math.max(0, Math.round(el.scrollTop));
+    if (top <= 2) {
+      delete pageScrollMapRef.current[currentId];
+    } else {
+      pageScrollMapRef.current[currentId] = { top, updatedAt: Date.now() };
+    }
+    flushPageScrollPositions();
+  }, [flushPageScrollPositions]);
+
+  const handleMainScroll = useCallback(
+    (e: React.UIEvent<HTMLElement>) => {
+      const ownerPageId = activeScrollOwnerRef.current;
+      if (!ownerPageId || ownerPageId !== activePageIdRef.current) return;
+      const top = Math.max(0, Math.round(e.currentTarget.scrollTop));
+      if (top <= 2) {
+        delete pageScrollMapRef.current[ownerPageId];
+      } else {
+        pageScrollMapRef.current[ownerPageId] = { top, updatedAt: Date.now() };
+      }
+      schedulePersistPageScrollPositions();
+    },
+    [schedulePersistPageScrollPositions]
+  );
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        captureCurrentPageScroll();
+      }
+    };
+    const onBeforeUnload = () => {
+      captureCurrentPageScroll();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      flushPageScrollPositions();
+    };
+  }, [captureCurrentPageScroll, flushPageScrollPositions]);
 
   useEffect(() => {
     if (!resizingSide) return;
@@ -680,19 +847,27 @@ export default function App() {
     [projectKey]
   );
 
-  const navigateToPage = useCallback((pageId: string) => {
-    if (!pageId) return;
-    setActivePageId(pageId);
-    setNavState((prev) => {
-      if (prev.index >= 0 && prev.stack[prev.index] === pageId) {
-        return prev;
+  const navigateToPage = useCallback(
+    (pageId: string) => {
+      if (!pageId) return;
+      if (pageId !== activePageIdRef.current) {
+        captureCurrentPageScroll();
+        activeScrollOwnerRef.current = null;
       }
-      const nextStack = [...prev.stack.slice(0, prev.index + 1), pageId].slice(-100);
-      return { stack: nextStack, index: nextStack.length - 1 };
-    });
-  }, []);
+      setActivePageId(pageId);
+      setNavState((prev) => {
+        if (prev.index >= 0 && prev.stack[prev.index] === pageId) {
+          return prev;
+        }
+        const nextStack = [...prev.stack.slice(0, prev.index + 1), pageId].slice(-100);
+        return { stack: nextStack, index: nextStack.length - 1 };
+      });
+    },
+    [captureCurrentPageScroll]
+  );
 
   const resetNavHistory = useCallback((initialPageId: string | null) => {
+    activeScrollOwnerRef.current = null;
     setActivePageId(initialPageId);
     setNavState(initialPageId ? { stack: [initialPageId], index: 0 } : { stack: [], index: -1 });
   }, []);
@@ -724,15 +899,23 @@ export default function App() {
 
   const handleGoBack = useCallback(() => {
     if (!prevHistoryPage?.page) return;
+    if (prevHistoryPage.page.id !== activePageIdRef.current) {
+      captureCurrentPageScroll();
+      activeScrollOwnerRef.current = null;
+    }
     setNavState((prev) => ({ ...prev, index: prevHistoryPage.index }));
     setActivePageId(prevHistoryPage.page.id);
-  }, [prevHistoryPage]);
+  }, [prevHistoryPage, captureCurrentPageScroll]);
 
   const handleGoForward = useCallback(() => {
     if (!nextHistoryPage?.page) return;
+    if (nextHistoryPage.page.id !== activePageIdRef.current) {
+      captureCurrentPageScroll();
+      activeScrollOwnerRef.current = null;
+    }
     setNavState((prev) => ({ ...prev, index: nextHistoryPage.index }));
     setActivePageId(nextHistoryPage.page.id);
-  }, [nextHistoryPage]);
+  }, [nextHistoryPage, captureCurrentPageScroll]);
 
   // Keyboard (Alt+Left/Right or Cmd+[/]) and mouse side-button Back/Forward shortcuts
   useEffect(() => {
@@ -783,8 +966,15 @@ export default function App() {
     (ws: LoadedWorkspacePayload) => {
       const safePages = Array.isArray(ws?.pages) ? ws.pages : [];
       const active = Boolean(ws?.hasActiveProject);
+      const nextProjectKey = ws?.projectKey || '';
+      if (scrollProjectKeyRef.current && scrollProjectKeyRef.current !== nextProjectKey) {
+        flushPageScrollPositions();
+      }
+      scrollProjectKeyRef.current = nextProjectKey;
+      pageScrollMapRef.current = active ? readSavedPageScrollPositions(nextProjectKey) : {};
+
       setHasActiveProject(active);
-      setProjectKey(ws?.projectKey || '');
+      setProjectKey(nextProjectKey);
       if (Array.isArray(ws?.customThemes)) setServerCustomThemes(ws.customThemes);
       if (Array.isArray(ws?.savedColors)) {
         const cleanColors = sanitizeSavedColorList(ws.savedColors);
@@ -800,7 +990,11 @@ export default function App() {
       setTokenUsageSummary(ws?.tokenUsage || EMPTY_TOKEN_USAGE_SUMMARY);
       if (ws?.ai) setAiInfo(ws.ai);
       if (active) {
-        const preferred = safePages.find((p) => p.id === 'page-major-factions');
+        const savedLastPageId = readLastActivePageId(nextProjectKey);
+        const restored = savedLastPageId
+          ? safePages.find((p) => p.id === savedLastPageId)
+          : undefined;
+        const preferred = restored || safePages.find((p) => p.id === 'page-major-factions');
         const initialId = preferred?.id || safePages[0]?.id || null;
         resetNavHistory(initialId);
       } else {
@@ -808,7 +1002,7 @@ export default function App() {
       }
       setBootState('ready');
     },
-    [resetNavHistory]
+    [resetNavHistory, flushPageScrollPositions]
   );
 
   const hydrateWorkspace = useCallback(async () => {
@@ -1037,6 +1231,126 @@ export default function App() {
     },
     [collaborator.id]
   );
+
+  // Remember the last open page per project so reloads resume where the user left off
+  useEffect(() => {
+    if (bootState !== 'ready' || !hasActiveProject || !activePageId) return;
+    writeLastActivePageId(projectKey, activePageId);
+  }, [bootState, hasActiveProject, projectKey, activePageId]);
+
+  // Restore saved scroll position per page (waits cleanly for async Yjs seeding/layout without fighting user scroll)
+  useLayoutEffect(() => {
+    activeScrollOwnerRef.current = null;
+    if (bootState !== 'ready' || !hasActiveProject || !activePageId) return;
+    const el = mainScrollRef.current;
+    if (!el) return;
+
+    const savedEntry = pageScrollMapRef.current[activePageId];
+    const targetTop = savedEntry && savedEntry.top > 2 ? savedEntry.top : 0;
+
+    let cancelled = false;
+    let userInteracted = false;
+    let rafId: number | null = null;
+    let settleTimer: number | null = null;
+    let maxTimeoutId: number | null = null;
+    let observer: ResizeObserver | null = null;
+
+    const cleanup = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      if (maxTimeoutId !== null) {
+        window.clearTimeout(maxTimeoutId);
+        maxTimeoutId = null;
+      }
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      el.removeEventListener('wheel', onUserScrollIntent);
+      el.removeEventListener('touchstart', onUserScrollIntent);
+      el.removeEventListener('pointerdown', onUserScrollIntent);
+    };
+
+    const finishRestore = (applyFinalScroll: boolean) => {
+      cleanup();
+      if (cancelled) return;
+      if (applyFinalScroll && !userInteracted) {
+        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+        el.scrollTop = Math.min(targetTop, maxScroll);
+      }
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (!cancelled && activePageIdRef.current === activePageId) {
+          activeScrollOwnerRef.current = activePageId;
+        }
+      });
+    };
+
+    const onUserScrollIntent = () => {
+      if (userInteracted || cancelled) return;
+      userInteracted = true;
+      finishRestore(false);
+    };
+
+    if (targetTop === 0) {
+      el.scrollTop = 0;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (!cancelled && activePageIdRef.current === activePageId) {
+          activeScrollOwnerRef.current = activePageId;
+        }
+      });
+      return () => {
+        cancelled = true;
+        cleanup();
+      };
+    }
+
+    el.addEventListener('wheel', onUserScrollIntent, { passive: true });
+    el.addEventListener('touchstart', onUserScrollIntent, { passive: true });
+    el.addEventListener('pointerdown', onUserScrollIntent, { passive: true });
+
+    const tryApplyScroll = () => {
+      if (cancelled || userInteracted) return;
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTop = Math.min(targetTop, maxScroll);
+
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+      }
+      const delayMs = maxScroll >= targetTop - 2 ? 180 : 480;
+      settleTimer = window.setTimeout(() => {
+        finishRestore(true);
+      }, delayMs);
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        tryApplyScroll();
+      });
+      if (el.firstElementChild) {
+        observer.observe(el.firstElementChild);
+      }
+      observer.observe(el);
+    }
+
+    tryApplyScroll();
+    rafId = window.requestAnimationFrame(tryApplyScroll);
+    maxTimeoutId = window.setTimeout(() => {
+      finishRestore(true);
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      cleanup();
+    };
+  }, [bootState, hasActiveProject, activePageId]);
 
   // Fetch revision history from disk whenever active page changes
   useEffect(() => {
@@ -1603,6 +1917,8 @@ export default function App() {
   return (
     <div className="h-screen w-screen overflow-hidden flex cx-canvas">
       <Sidebar
+        key={projectKey || 'default'}
+        projectKey={projectKey}
         workspaceName={profile?.workspaceName || 'Conspectium'}
         passwordProtected={passwordProtected}
         pages={pages}
@@ -1813,7 +2129,11 @@ export default function App() {
           </div>
         )}
 
-        <main className="cx-main-scroll flex-1 overflow-y-auto px-3 sm:px-6 lg:px-10 py-6 sm:py-8">
+        <main
+          ref={mainScrollRef}
+          onScroll={handleMainScroll}
+          className="cx-main-scroll flex-1 overflow-y-auto px-3 sm:px-6 lg:px-10 py-6 sm:py-8"
+        >
           {activePage ? (
             <div className="max-w-4xl mx-auto pb-24">
               <article
