@@ -981,6 +981,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <PWAInstallButton variant="card" />
           </section>
+
+          <div className="pt-4 border-t cx-border text-xs cx-muted font-mono tabular-nums">
+            Conspectium {typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : ''}
+          </div>
         </div>
       </div>
     </div>

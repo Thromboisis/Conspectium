@@ -503,6 +503,7 @@ export interface CodexiaDesktopBridge {
 }
 
 declare global {
+  const __APP_VERSION__: string;
   interface Window {
     codexiaDesktop?: CodexiaDesktopBridge;
   }

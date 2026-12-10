@@ -6,7 +6,22 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  let appVersion = '0.0.0';
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')
+    ) as { version?: string };
+    if (typeof pkg.version === 'string' && pkg.version.trim()) {
+      appVersion = pkg.version.trim();
+    }
+  } catch {
+    // fallback if package.json cannot be read
+  }
+
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
