@@ -70,6 +70,138 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const CURRENT_PAGE_MAX_CHARS = 60000;
+const PINNED_PAGE_MAX_CHARS = 20000;
+const PINNED_TOTAL_MAX_CHARS = 45000;
+const REQUESTED_PAGE_MAX_CHARS = 20000;
+const REQUESTED_TOTAL_MAX_CHARS = 50000;
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&#x27;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, code) => {
+      const num = Number(code);
+      return Number.isFinite(num) && num > 0 && num < 0x10ffff ? String.fromCodePoint(num) : ' ';
+    });
+}
+
+function stripInlineTags(html: string): string {
+  return decodeHtmlEntities(
+    html
+      .replace(/<(?:span|a)\b[^>]*data-wiki-link[^>]*>([\s\S]*?)<\/(?:span|a)>/gi, '[[$1]]')
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/<[^>]+>/g, '')
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Converts TipTap HTML into lightweight Markdown-like structured text for the AI,
+ * preserving headings, lists, tables, and [[Wiki Links]] without noisy HTML attributes.
+ */
+export function htmlToStructuredAiText(html: string | undefined, fallbackPlainText: string): string {
+  const raw = (html || '').trim();
+  if (!raw) return (fallbackPlainText || '').trim();
+
+  let out = raw;
+
+  // Preserve internal wiki links
+  out = out.replace(
+    /<(?:span|a)\b[^>]*data-wiki-link[^>]*>([\s\S]*?)<\/(?:span|a)>/gi,
+    (_m, inner: string) => `[[${stripInlineTags(inner)}]]`
+  );
+
+  // Convert HTML tables to compact Markdown tables
+  out = out.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_m, tableInner: string) => {
+    const rows: string[][] = [];
+    let firstRowHasHeader = false;
+    const rowMatches = tableInner.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi);
+    let rowIdx = 0;
+    for (const rowMatch of rowMatches) {
+      const cells: string[] = [];
+      const cellMatches = rowMatch[1].matchAll(/<(t[hd])\b[^>]*>([\s\S]*?)<\/t[hd]>/gi);
+      for (const cellMatch of cellMatches) {
+        if (rowIdx === 0 && cellMatch[1].toLowerCase() === 'th') {
+          firstRowHasHeader = true;
+        }
+        cells.push(stripInlineTags(cellMatch[2]).replace(/\|/g, '\\|'));
+      }
+      if (cells.length > 0) {
+        rows.push(cells);
+        rowIdx += 1;
+      }
+    }
+    if (rows.length === 0) return '\n';
+    const colCount = Math.max(...rows.map((r) => r.length));
+    const lines = rows.map((r) => {
+      const padded = [...r];
+      while (padded.length < colCount) padded.push('');
+      return `| ${padded.join(' | ')} |`;
+    });
+    if (firstRowHasHeader || rows.length > 1) {
+      lines.splice(1, 0, `| ${Array(colCount).fill('---').join(' | ')} |`);
+    }
+    return `\n\n${lines.join('\n')}\n\n`;
+  });
+
+  // Headings
+  out = out.replace(/<h([1-4])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, level: string, inner: string) => {
+    const hashes = '#'.repeat(Number(level) || 2);
+    const title = stripInlineTags(inner);
+    return title ? `\n\n${hashes} ${title}\n` : '\n';
+  });
+
+  // Horizontal rules
+  out = out.replace(/<hr\b[^>]*\/?>/gi, '\n\n---\n\n');
+
+  // List items (TipTap wraps <li> content in <p>...</p>)
+  out = out.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => {
+    const text = stripInlineTags(inner);
+    return text ? `\n- ${text}` : '';
+  });
+
+  // Callouts & blockquotes
+  out = out.replace(
+    /<(?:blockquote|div\b[^>]*data-callout[^>]*)>([\s\S]*?)<\/(?:blockquote|div)>/gi,
+    (_m, inner: string) => {
+      const text = stripInlineTags(inner);
+      return text ? `\n\n> ${text}\n\n` : '\n';
+    }
+  );
+
+  // Code blocks
+  out = out.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner: string) => {
+    const code = decodeHtmlEntities(inner.replace(/<[^>]+>/g, '')).trim();
+    return code ? `\n\n\`\`\`\n${code}\n\`\`\`\n\n` : '\n';
+  });
+
+  // Paragraphs, breaks, remaining tags
+  out = out
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|ul|ol)>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '');
+
+  const cleaned = decodeHtmlEntities(out)
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return cleaned || (fallbackPlainText || '').trim();
+}
+
+function truncateWithNotice(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n\n[Truncated — showing first ${maxChars.toLocaleString()} of ${text.length.toLocaleString()} characters]`;
+}
+
 /**
  * Resolves explicit [[Page Title]] or @Page Title references inside a user prompt/instruction
  * to actual wiki page IDs (longest title matched first so multi-word titles work reliably).
@@ -145,8 +277,8 @@ export function buildSummaryFirstContext(params: {
     useFullWikiContext,
     pinnedContextPageIds = [],
     requestedFullPageIds = [],
-    maxFullPageChars = 5500,
-    maxTotalFullChars = 18000,
+    maxFullPageChars = REQUESTED_PAGE_MAX_CHARS,
+    maxTotalFullChars = REQUESTED_TOTAL_MAX_CHARS,
   } = params;
 
   const byId = new Map(allPages.map((p) => [p.id, p]));
@@ -162,7 +294,8 @@ export function buildSummaryFirstContext(params: {
   if (!useFullWikiContext) {
     const parts: string[] = [];
     if (currentPage) {
-      const content = (currentPage.plainText || '').slice(0, 8000);
+      const fullText = htmlToStructuredAiText(currentPage.contentHtml, currentPage.plainText || '');
+      const content = truncateWithNotice(fullText, CURRENT_PAGE_MAX_CHARS);
       const currentPath = getWikiPathString(currentPage.id, byId);
       parts.push(
         `=== CURRENTLY OPEN PAGE ===\nPath: ${currentPath}\nContent:\n${content || '(Empty page)'}`
@@ -178,18 +311,16 @@ export function buildSummaryFirstContext(params: {
     }
 
     if (uniquePinned.length > 0) {
-      let remainingPinnedBudget = 16000;
+      let remainingPinnedBudget = PINNED_TOTAL_MAX_CHARS;
       const pinnedBlocks: string[] = [];
       for (const pageId of uniquePinned) {
         if (remainingPinnedBudget <= 200) break;
         const page = byId.get(pageId);
         if (!page) continue;
         const pagePath = getWikiPathString(page.id, byId);
-        const rawText = (page.plainText || '').trim();
-        const take = Math.min(rawText.length, 6500, remainingPinnedBudget);
-        const body = rawText
-          ? rawText.slice(0, take) + (rawText.length > take ? '…' : '')
-          : '(Empty page)';
+        const rawText = htmlToStructuredAiText(page.contentHtml, page.plainText || '');
+        const take = Math.min(rawText.length, PINNED_PAGE_MAX_CHARS, remainingPinnedBudget);
+        const body = rawText ? truncateWithNotice(rawText, take) : '(Empty page)';
         pinnedBlocks.push(`--- [${page.id}] ${pagePath} ---\n${body}`);
         remainingPinnedBudget -= take;
         matchedSources.push({
@@ -218,22 +349,30 @@ export function buildSummaryFirstContext(params: {
     };
   }
 
-  // 1. Build compact Summarized Lore Index for every page in the wiki (capped safely for huge wikis)
+  const uniqueRequested = Array.from(new Set(requestedFullPageIds))
+    .filter((id) => id && id !== currentPageId && !pinnedSet.has(id) && byId.has(id))
+    .slice(0, 5);
+  const requestedSet = new Set(uniqueRequested);
+
+  // 1. Build compact Summarized Lore Index for every page in the wiki (without repeating summaries of full-text pages below)
   const indexLines = allPages.slice(0, 160).map((page) => {
     const pagePath = getWikiPathString(page.id, byId);
+    if (page.id === currentPageId) {
+      return `- [${page.id}] ${pagePath} (OPEN NOW — FULL TEXT BELOW)`;
+    }
+    if (pinnedSet.has(page.id)) {
+      return `- [${page.id}] ${pagePath} (PINNED REFERENCE — FULL TEXT BELOW)`;
+    }
+    if (requestedSet.has(page.id)) {
+      return `- [${page.id}] ${pagePath} (PROVIDED IN FULL BELOW)`;
+    }
     const entry = loreIndex.entries[page.id];
     const summaryText = entry?.summary || (page.plainText || '').slice(0, 140) || 'Empty page.';
     const kwSuffix =
       entry?.keywords && entry.keywords.length > 0
         ? ` | Tags: ${entry.keywords.slice(0, 5).join(', ')}`
         : '';
-    const marker =
-      page.id === currentPageId
-        ? ' (OPEN NOW — FULL TEXT BELOW)'
-        : pinnedSet.has(page.id)
-          ? ' (PINNED REFERENCE — FULL TEXT BELOW)'
-          : '';
-    return `- [${page.id}] ${pagePath}${marker}: ${summaryText}${kwSuffix}`;
+    return `- [${page.id}] ${pagePath}: ${summaryText}${kwSuffix}`;
   });
 
   const parts: string[] = [
@@ -243,7 +382,8 @@ export function buildSummaryFirstContext(params: {
   // 2. Include currently open page in full so edits/questions about what the user is looking at are instant
   if (currentPage) {
     const currentPath = getWikiPathString(currentPage.id, byId);
-    const content = (currentPage.plainText || '').trim().slice(0, 6000);
+    const fullText = htmlToStructuredAiText(currentPage.contentHtml, currentPage.plainText || '');
+    const content = truncateWithNotice(fullText, CURRENT_PAGE_MAX_CHARS);
     parts.push(
       `=== CURRENTLY OPEN PAGE (FULL TEXT) ===\nPath: ${currentPath}\n${content || '(Empty page)'}`
     );
@@ -259,7 +399,7 @@ export function buildSummaryFirstContext(params: {
 
   // 2b. Always include full text of any explicitly pinned reference / guideline pages
   if (uniquePinned.length > 0) {
-    let remainingPinnedBudget = 16000;
+    let remainingPinnedBudget = PINNED_TOTAL_MAX_CHARS;
     const pinnedBlocks: string[] = [];
 
     for (const pageId of uniquePinned) {
@@ -267,11 +407,9 @@ export function buildSummaryFirstContext(params: {
       const page = byId.get(pageId);
       if (!page) continue;
       const pagePath = getWikiPathString(page.id, byId);
-      const rawText = (page.plainText || '').trim();
-      const take = Math.min(rawText.length, 6500, remainingPinnedBudget);
-      const body = rawText
-        ? rawText.slice(0, take) + (rawText.length > take ? '…' : '')
-        : '(Empty page)';
+      const rawText = htmlToStructuredAiText(page.contentHtml, page.plainText || '');
+      const take = Math.min(rawText.length, PINNED_PAGE_MAX_CHARS, remainingPinnedBudget);
+      const body = rawText ? truncateWithNotice(rawText, take) : '(Empty page)';
       pinnedBlocks.push(`--- [${page.id}] ${pagePath} ---\n${body}`);
       remainingPinnedBudget -= take;
       matchedSources.push({
@@ -292,10 +430,6 @@ export function buildSummaryFirstContext(params: {
   }
 
   // 3. Include full text ONLY for explicitly approved / AI-requested pages (Pass 2)
-  const uniqueRequested = Array.from(new Set(requestedFullPageIds))
-    .filter((id) => id && id !== currentPageId && !pinnedSet.has(id) && byId.has(id))
-    .slice(0, 5);
-
   if (uniqueRequested.length > 0) {
     let remainingBudget = maxTotalFullChars;
     const fullBlocks: string[] = [];
@@ -305,9 +439,9 @@ export function buildSummaryFirstContext(params: {
       const page = byId.get(pageId);
       if (!page) continue;
       const pagePath = getWikiPathString(page.id, byId);
-      const rawText = (page.plainText || '').trim();
+      const rawText = htmlToStructuredAiText(page.contentHtml, page.plainText || '');
       const take = Math.min(rawText.length, maxFullPageChars, remainingBudget);
-      const body = rawText ? rawText.slice(0, take) + (rawText.length > take ? '…' : '') : '(Empty page)';
+      const body = rawText ? truncateWithNotice(rawText, take) : '(Empty page)';
       fullBlocks.push(`--- [${page.id}] ${pagePath} ---\n${body}`);
       remainingBudget -= take;
       matchedSources.push({
@@ -444,6 +578,7 @@ export function buildLocalContextualWikiContext(params: {
   loreIndex?: LoreIndexFile;
   useContextualWikiSearch: boolean;
   pinnedContextPageIds?: string[];
+  omitCurrentPage?: boolean;
   maxPages?: number;
   maxContextChars?: number;
 }): ContextualRetrievalResult {
@@ -455,8 +590,9 @@ export function buildLocalContextualWikiContext(params: {
     loreIndex,
     useContextualWikiSearch,
     pinnedContextPageIds = [],
+    omitCurrentPage = false,
     maxPages = 6,
-    maxContextChars = 14000,
+    maxContextChars = 32000,
   } = params;
 
   const byId = new Map(allPages.map((p) => [p.id, p]));
@@ -471,17 +607,15 @@ export function buildLocalContextualWikiContext(params: {
   const pinnedBlocks: string[] = [];
   const pinnedSources: ContextualSourceMatch[] = [];
   if (uniquePinned.length > 0) {
-    let remainingPinnedBudget = 16000;
+    let remainingPinnedBudget = PINNED_TOTAL_MAX_CHARS;
     for (const pageId of uniquePinned) {
       if (remainingPinnedBudget <= 200) break;
       const p = byId.get(pageId);
       if (!p) continue;
       const pagePath = getWikiPathString(p.id, byId);
-      const rawText = (p.plainText || '').trim();
-      const take = Math.min(rawText.length, 6500, remainingPinnedBudget);
-      const snippet = rawText
-        ? rawText.slice(0, take) + (rawText.length > take ? '…' : '')
-        : '(Empty page)';
+      const rawText = htmlToStructuredAiText(p.contentHtml, p.plainText || '');
+      const take = Math.min(rawText.length, PINNED_PAGE_MAX_CHARS, remainingPinnedBudget);
+      const snippet = rawText ? truncateWithNotice(rawText, take) : '(Empty page)';
       pinnedBlocks.push(`--- [${pagePath}] ---\n${snippet}`);
       remainingPinnedBudget -= take;
       pinnedSources.push({
@@ -498,8 +632,9 @@ export function buildLocalContextualWikiContext(params: {
   if (!useContextualWikiSearch) {
     const parts: string[] = [];
     const matchedSources: ContextualSourceMatch[] = [];
-    if (currentPage) {
-      const content = (currentPage.plainText || '').slice(0, 8000);
+    if (currentPage && !omitCurrentPage) {
+      const fullText = htmlToStructuredAiText(currentPage.contentHtml, currentPage.plainText || '');
+      const content = truncateWithNotice(fullText, CURRENT_PAGE_MAX_CHARS);
       const currentPath = getWikiPathString(currentPage.id, byId);
       parts.push(
         `=== CURRENTLY OPEN PAGE ===\nPath: ${currentPath}\nContent:\n${content || '(Empty page)'}`
@@ -532,9 +667,14 @@ export function buildLocalContextualWikiContext(params: {
   const indexLines = allPages
     .slice(0, 160)
     .map((p) => {
+      const pathStr = getWikiPathString(p.id, byId);
+      if (pinnedSet.has(p.id)) return `- ${pathStr} (PINNED REFERENCE BELOW)`;
+      if (p.id === currentPageId) {
+        return `- ${pathStr} (${omitCurrentPage ? 'OPEN NOW — EXCERPT IN PROMPT' : 'OPEN NOW'})`;
+      }
       const entry = loreIndex?.entries[p.id];
       const summaryBit = entry?.summary ? ` — ${entry.summary}` : '';
-      return `- ${getWikiPathString(p.id, byId)}${summaryBit}`;
+      return `- ${pathStr}${summaryBit}`;
     })
     .join('\n');
 
@@ -658,7 +798,12 @@ export function buildLocalContextualWikiContext(params: {
       const meta = scores.get(doc.page.id) || { score: 0, reason: 'direct-match' as const };
       return { doc, score: meta.score, reason: meta.reason };
     })
-    .filter((item) => !pinnedSet.has(item.doc.page.id) && (item.doc.page.plainText || '').trim().length > 0)
+    .filter(
+      (item) =>
+        !pinnedSet.has(item.doc.page.id) &&
+        !(omitCurrentPage && item.doc.page.id === currentPageId) &&
+        (item.doc.page.plainText || '').trim().length > 0
+    )
     .sort((a, bItem) => bItem.score - a.score || bItem.doc.page.updatedAt - a.doc.page.updatedAt);
 
   const selected = ranked
@@ -666,15 +811,16 @@ export function buildLocalContextualWikiContext(params: {
     .slice(0, effectiveMaxPages);
 
   let remainingBudget = effectiveBudget;
-  const perPageCap = broadAudit ? 1800 : 3200;
   const excerptBlocks: string[] = [];
   const matchedSources: ContextualSourceMatch[] = [...pinnedSources];
 
   for (const item of selected) {
     if (remainingBudget <= 200) break;
-    const text = item.doc.page.plainText.trim();
+    const isCurrent = item.doc.page.id === currentPageId;
+    const perPageCap = isCurrent ? 24000 : broadAudit ? 3000 : 6000;
+    const text = htmlToStructuredAiText(item.doc.page.contentHtml, item.doc.page.plainText || '');
     const take = Math.min(text.length, perPageCap, remainingBudget);
-    const snippet = text.slice(0, take) + (text.length > take ? '…' : '');
+    const snippet = truncateWithNotice(text, take);
     excerptBlocks.push(`--- [${item.doc.pagePath}] ---\n${snippet}`);
     remainingBudget -= take;
     matchedSources.push({

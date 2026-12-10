@@ -753,6 +753,7 @@ export async function startCodexiaServer(
   // =========================================================================
   const buildChatSystemInstruction = (params: {
     contextBlock: string;
+    useFullWikiContext: boolean;
     allowLookupProtocol: boolean;
     strictSummaryOnly?: boolean;
   }): string => {
@@ -760,35 +761,39 @@ export async function startCodexiaServer(
       'You are the integrated AI Co-Writer inside Conspectium, a local-first worldbuilding wiki.',
       'Help the author brainstorm, expand lore, build structured tables, draft full wiki pages, and keep continuity consistent.',
       'Guidelines:',
-      '- Review the provided Summarized Wiki Lore Index and any full articles carefully before drafting so names, factions, realms, dates, and mechanics stay consistent. Explicitly flag any lore contradictions if the request conflicts with existing articles.',
+      params.useFullWikiContext
+        ? '- Review the provided Summarized Wiki Lore Index and any full articles carefully before drafting so names, factions, realms, dates, and mechanics stay consistent. Explicitly flag any lore contradictions if the request conflicts with existing articles.'
+        : '- Review the provided currently open page and any pinned reference pages carefully before answering or drafting.',
       '- Whenever PINNED REFERENCE & GUIDELINE PAGES are provided (such as writing style guides, tone rules, or reference lore), strictly follow and apply those guidelines and details in your response.',
       '- Reference existing wiki pages using exact [[Page Title]] double-bracket syntax whenever you mention them so the author can insert live clickable links.',
       '- Format responses in clean Markdown (##/### headings, bullet lists, > callout blockquotes, and GitHub-Flavored Markdown tables whenever comparison tables, stat blocks, or timelines fit).',
-      '- When the author asks you to reformat, restructure, or apply heading styles across the currently open page, output ONLY the complete updated page content in clean Markdown (with no conversational intro or outro) so they can apply it directly with "Replace Current Page".',
+      '- When the author asks you to reformat, restructure, strip content into a template, or apply heading styles across the currently open page, cover EVERY section from start to finish and output clean Markdown so they can apply it directly with "Replace Current Page".',
       '- Keep prose evocative, crisp, and concrete.',
     ];
 
-    if (params.allowLookupProtocol) {
-      lines.push(
-        '',
-        'TWO-STEP ON-DEMAND LOOKUP PROTOCOL:',
-        '- You currently have the FULL TEXT of the currently open page (if any), any PINNED REFERENCE PAGES, and compact SUMMARIES of all other wiki pages.',
-        '- If the summaries, pinned reference pages, and open page are sufficient to give an accurate, helpful answer, respond normally right away.',
-        '- ONLY if you genuinely need the full text of 1 to 5 specific other pages from the index (for exact quotes, table numbers, detailed faction/character rules, or deep continuity checking), respond with NOTHING ELSE except this exact XML+JSON block:',
-        '<codexia_lookup>',
-        '{"pages": ["exact-page-id-or-title"], "reason": "One concise sentence explaining what detail you want to check in these full pages."}',
-        '</codexia_lookup>',
-        '- Never request pages marked "(OPEN NOW — FULL TEXT BELOW)" or "(PINNED REFERENCE — FULL TEXT BELOW)" because you already have them.',
-        '- Do not include prose before or after <codexia_lookup> when requesting pages.'
-      );
-    } else if (params.strictSummaryOnly) {
-      lines.push(
-        '- The author chose to answer using only the summarized index, pinned reference pages, and open page. Do NOT output <codexia_lookup>. Give your best complete answer directly.'
-      );
-    } else {
-      lines.push(
-        '- All requested full wiki articles have now been provided below. Do NOT output <codexia_lookup>. Give your complete final answer directly.'
-      );
+    if (params.useFullWikiContext) {
+      if (params.allowLookupProtocol) {
+        lines.push(
+          '',
+          'TWO-STEP ON-DEMAND LOOKUP PROTOCOL:',
+          '- You currently have the FULL TEXT of the currently open page (if any), any PINNED REFERENCE PAGES, and compact SUMMARIES of all other wiki pages.',
+          '- If the summaries, pinned reference pages, and open page are sufficient to give an accurate, helpful answer, respond normally right away.',
+          '- ONLY if you genuinely need the full text of 1 to 5 specific other pages from the index (for exact quotes, table numbers, detailed faction/character rules, or deep continuity checking), respond with NOTHING ELSE except this exact XML+JSON block:',
+          '<codexia_lookup>',
+          '{"pages": ["exact-page-id-or-title"], "reason": "One concise sentence explaining what detail you want to check in these full pages."}',
+          '</codexia_lookup>',
+          '- Never request pages marked "(OPEN NOW — FULL TEXT BELOW)" or "(PINNED REFERENCE — FULL TEXT BELOW)" because you already have them.',
+          '- Do not include prose before or after <codexia_lookup> when requesting pages.'
+        );
+      } else if (params.strictSummaryOnly) {
+        lines.push(
+          '- The author chose to answer using only the summarized index, pinned reference pages, and open page. Do NOT output <codexia_lookup>. Give your best complete answer directly.'
+        );
+      } else {
+        lines.push(
+          '- All requested full wiki articles have now been provided below. Do NOT output <codexia_lookup>. Give your complete final answer directly.'
+        );
+      }
     }
 
     if (params.contextBlock) {
@@ -835,7 +840,7 @@ export async function startCodexiaServer(
       const effectiveLookupMode = lookupMode === 'auto' ? 'auto' : 'ask-first';
       const trimmedMessages: AiChatTurn[] = messages.slice(-16).map((m) => ({
         role: m.role === 'assistant' ? 'assistant' : 'user',
-        content: String(m.content || '').slice(0, 16000),
+        content: String(m.content || '').slice(0, 32000),
       }));
 
       const latestUserContent =
@@ -869,6 +874,7 @@ export async function startCodexiaServer(
 
       const systemInstruction = buildChatSystemInstruction({
         contextBlock: retrieval.contextBlock,
+        useFullWikiContext: Boolean(useFullWikiContext),
         allowLookupProtocol: allowPass1Lookup,
         strictSummaryOnly: Boolean(skipLookup),
       });
@@ -922,6 +928,7 @@ export async function startCodexiaServer(
           });
           const pass2System = buildChatSystemInstruction({
             contextBlock: pass2Retrieval.contextBlock,
+            useFullWikiContext: true,
             allowLookupProtocol: false,
           });
           const finalReply = await generateAiCompletion({
@@ -1015,6 +1022,14 @@ export async function startCodexiaServer(
         5
       );
 
+      const currentPageObj = currentPageId ? pages.find((p) => p.id === currentPageId) : undefined;
+      const currentPageLen = (currentPageObj?.plainText || '').trim().length;
+      // Avoid sending the currently open page twice when the user already selected most/all of it
+      const selectionCoversCurrentPage =
+        trimmedSelection.length > 0 &&
+        currentPageLen > 0 &&
+        trimmedSelection.length >= currentPageLen * 0.7;
+
       const retrieval = buildLocalContextualWikiContext({
         query: `${instruction} ${(trimmedSelection || trimmedSurrounding).slice(0, 600)}`,
         currentPageId,
@@ -1022,11 +1037,19 @@ export async function startCodexiaServer(
         loreIndex,
         useContextualWikiSearch: Boolean(useFullWikiContext),
         pinnedContextPageIds,
+        omitCurrentPage: selectionCoversCurrentPage,
         maxPages: 5,
-        maxContextChars: 11000,
+        maxContextChars: 32000,
       });
 
       const isDraftAtCursor = trimmedSelection.length === 0;
+      const currentPageIncludedInContext = retrieval.matchedSources.some(
+        (s) => s.reason === 'current-page'
+      );
+      const cursorAnchor = currentPageIncludedInContext
+        ? trimmedSurrounding.slice(0, 350)
+        : trimmedSurrounding;
+
       const systemInstruction = [
         'You are an inline editorial co-writer for a worldbuilding wiki.',
         isDraftAtCursor
@@ -1045,12 +1068,12 @@ export async function startCodexiaServer(
       const prompt = isDraftAtCursor
         ? [
             `Target page: "${currentPageTitle || 'Untitled Page'}"`,
-            trimmedSurrounding
-              ? `Text immediately surrounding the cursor:\n"""\n${trimmedSurrounding}\n"""`
+            cursorAnchor
+              ? `Cursor position anchor (text right around the cursor):\n"""\n${cursorAnchor}\n"""`
               : 'Cursor is placed in the page body where new content will be inserted.',
             `Author instruction: ${instruction.slice(0, 2000)}`,
           ].join('\n\n')
-        : `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${trimmedSelection.slice(0, 12000)}\n"""\n\nAuthor instruction: ${instruction.slice(0, 2000)}`;
+        : `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${trimmedSelection.slice(0, 40000)}\n"""\n\nAuthor instruction: ${instruction.slice(0, 2000)}`;
 
       const aiInfo = getActiveAiInfo();
       const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;

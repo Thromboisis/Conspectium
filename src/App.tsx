@@ -296,7 +296,7 @@ export default function App() {
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440
   );
-  const [useFullWikiContext, setUseFullWikiContext] = useState(true);
+  const [useFullWikiContext, setUseFullWikiContext] = useState(false);
   const [lookupMode, setLookupMode] = useState<AiLookupMode>(getInitialLookupMode);
   const [selectedAiModel, setSelectedAiModel] = useState<string | null>(getCachedAiModel);
   const [pinnedContextPageIds, setPinnedContextPageIds] = useState<string[]>([]);
