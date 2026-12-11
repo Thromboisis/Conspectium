@@ -52,8 +52,10 @@ import {
   List,
   ListOrdered,
   Loader2,
+  Maximize2,
   Merge,
   MessageSquareQuote,
+  Minimize2,
   Minus,
   PaintBucket,
   Plus,
@@ -466,6 +468,8 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const [inlineHistoryLoading, setInlineHistoryLoading] = useState(false);
   const [expandedInlineHistId, setExpandedInlineHistId] = useState<string | null>(null);
   const [copiedInlineHistId, setCopiedInlineHistId] = useState<string | null>(null);
+  const [inlinePromptExpanded, setInlinePromptExpanded] = useState(false);
+  const inlineTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [addedContextFeedback, setAddedContextFeedback] = useState(false);
   const addedContextTimerRef = useRef<number | null>(null);
 
@@ -491,6 +495,18 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       void loadInlineHistory(inlineHistoryAllPages);
     }
   }, [inlinePromptOpen, inlineHistoryOpen, inlineHistoryAllPages, loadInlineHistory]);
+
+  useEffect(() => {
+    const el = inlineTextareaRef.current;
+    if (!el || !inlinePromptOpen || diffPreview || inlineHistoryOpen) return;
+    if (inlinePromptExpanded) {
+      el.style.height = '';
+      return;
+    }
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 60), 160);
+    el.style.height = `${nextHeight}px`;
+  }, [inlineInstruction, inlinePromptExpanded, inlinePromptOpen, diffPreview, inlineHistoryOpen]);
 
   const slashCommands = useMemo<SlashCommandItem[]>(
     () => [
@@ -962,6 +978,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       setSelectionBarPos(null);
       setTriggerMenu(null);
       setInlinePromptOpen(false);
+      setInlinePromptExpanded(false);
       setInlineHistoryOpen(false);
       setDiffPreview(null);
       setInlineError(null);
@@ -1324,6 +1341,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         mode: selectedText ? 'selection' : 'cursor',
       });
       setInlinePromptOpen(true);
+      setInlinePromptExpanded(false);
       setSelectionBarPos(null);
       setTriggerMenu(null);
       setInlineInstruction('');
@@ -2888,11 +2906,16 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
         {/* Inline "Ask AI" Rewrite / Draft-at-Cursor Bar + Diff Preview (stays visible under sticky ribbon) */}
         {inlinePromptOpen && inlineSelectionRange && (
-          <div className="relative rounded-xl border border-[var(--cx-accent)]/45 cx-surface p-4 shadow-md max-h-[65vh] overflow-y-auto">
+          <div
+            className={`relative rounded-xl border border-[var(--cx-accent)]/45 cx-surface p-4 shadow-md overflow-y-auto ${
+              inlinePromptExpanded ? 'max-h-[82vh]' : 'max-h-[65vh]'
+            }`}
+          >
             <button
               type="button"
               onClick={() => {
                 setInlinePromptOpen(false);
+                setInlinePromptExpanded(false);
                 setInlineHistoryOpen(false);
                 setDiffPreview(null);
                 setInlineError(null);
@@ -3304,19 +3327,24 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                   </div>
                 )}
 
-                <div className="flex flex-col sm:flex-row gap-2 mb-2.5">
-                  <input
-                    type="text"
+                <div className="flex flex-col sm:flex-row sm:items-stretch gap-2 mb-2.5">
+                  <textarea
+                    ref={inlineTextareaRef}
+                    rows={2}
                     value={inlineInstruction}
                     onChange={(e) => setInlineInstruction(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !inlineLoading) {
+                      if (e.key === 'Enter' && !e.shiftKey && !inlineLoading) {
                         e.preventDefault();
                         void runInlineGemini();
                       } else if (e.key === 'Escape') {
                         e.preventDefault();
-                        setInlinePromptOpen(false);
-                        setInlineError(null);
+                        if (inlinePromptExpanded) {
+                          setInlinePromptExpanded(false);
+                        } else {
+                          setInlinePromptOpen(false);
+                          setInlineError(null);
+                        }
                       }
                     }}
                     placeholder={
@@ -3324,24 +3352,52 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                         ? 'e.g., "Draft a blue-header table of regional guilds" or "Write a short tavern legend"'
                         : 'e.g., "Turn this into a blue-header comparison table" or "Expand with lore details"'
                     }
-                    className="flex-1 px-3 py-2 text-sm rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                    className={`flex-1 w-full px-3 py-2 text-sm rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)] leading-relaxed overflow-y-auto ${
+                      inlinePromptExpanded
+                        ? 'min-h-[200px] h-[34vh] max-h-[460px] resize-y'
+                        : 'min-h-[60px] max-h-[160px] resize-y'
+                    }`}
                     autoFocus
                   />
-                  <button
-                    type="button"
-                    disabled={inlineLoading || !inlineInstruction.trim()}
-                    onClick={() => void runInlineGemini()}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium cx-accent-btn disabled:opacity-50 rounded-lg transition-opacity whitespace-nowrap shrink-0 min-h-[40px]"
-                  >
-                    {inlineLoading ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Drafting…</span>
-                      </>
-                    ) : (
-                      <span>Generate</span>
-                    )}
-                  </button>
+                  <div className="flex sm:flex-col items-center sm:items-stretch justify-between gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInlinePromptExpanded((prev) => !prev);
+                        requestAnimationFrame(() => inlineTextareaRef.current?.focus());
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border cx-border cx-canvas cx-muted hover:text-[var(--cx-heading)] hover:border-[var(--cx-accent)] transition-colors min-h-[38px] whitespace-nowrap"
+                      title={inlinePromptExpanded ? 'Collapse prompt box' : 'Expand prompt box'}
+                      aria-label={inlinePromptExpanded ? 'Collapse prompt box' : 'Expand prompt box'}
+                    >
+                      {inlinePromptExpanded ? (
+                        <>
+                          <Minimize2 className="w-3.5 h-3.5" />
+                          <span>Collapse</span>
+                        </>
+                      ) : (
+                        <>
+                          <Maximize2 className="w-3.5 h-3.5" />
+                          <span>Expand</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={inlineLoading || !inlineInstruction.trim()}
+                      onClick={() => void runInlineGemini()}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium cx-accent-btn disabled:opacity-50 rounded-lg transition-opacity whitespace-nowrap shrink-0 min-h-[40px] flex-1 sm:flex-initial"
+                    >
+                      {inlineLoading ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Drafting…</span>
+                        </>
+                      ) : (
+                        <span>Generate</span>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap gap-1.5">

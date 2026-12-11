@@ -12,7 +12,9 @@ import {
   FileCheck2,
   FilePlus2,
   Loader2,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Plus,
   RefreshCw,
   Search,
@@ -161,6 +163,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
+  const [composerExpanded, setComposerExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingStage, setLoadingStage] = useState('Reviewing summarized lore index…');
   const [error, setError] = useState<string | null>(null);
@@ -202,6 +205,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   const [creatingBusy, setCreatingBusy] = useState(false);
 
   const scrollEndRef = useRef<HTMLDivElement>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -258,6 +262,24 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
       void loadHistory();
     }
   }, [open, activeTab, loadHistory]);
+
+  useEffect(() => {
+    if (!open || activeTab !== 'chat') {
+      setComposerExpanded(false);
+    }
+  }, [open, activeTab]);
+
+  useEffect(() => {
+    const el = composerTextareaRef.current;
+    if (!el) return;
+    if (composerExpanded) {
+      el.style.height = '';
+      return;
+    }
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 56), 180);
+    el.style.height = `${nextHeight}px`;
+  }, [input, composerExpanded, open, activeTab]);
 
   useEffect(() => {
     if (!open || !useFullWikiContext) return;
@@ -509,6 +531,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     const nextHistory = [...baseMessages, userMsg];
     setMessages(nextHistory);
     setInput('');
+    setComposerExpanded(false);
     await runChatRequest(nextHistory);
   };
 
@@ -775,6 +798,8 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           </div>
         </div>
 
+        {/* Panel Body Wrapper (allows expanded prompt editor to fill full space below header) */}
+        <div className="relative flex-1 min-h-0 flex flex-col">
         {/* Mode Tabs: Chat vs History */}
         <div className="cx-ai-tabs px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-[#0d1117]/40">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
@@ -1804,10 +1829,42 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
             e.preventDefault();
             void handleSend();
           }}
-          className="cx-ai-composer p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1117]"
+          className={
+            composerExpanded
+              ? 'absolute inset-0 z-30 flex flex-col gap-2.5 p-3.5 bg-white dark:bg-[#0d1117]'
+              : 'cx-ai-composer p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1117]'
+          }
         >
-          <div className="flex items-end gap-2">
+          {composerExpanded && (
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Prompt Editor
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setComposerExpanded(false);
+                  requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#1a73e8] transition-colors min-h-[34px] whitespace-nowrap shrink-0"
+                title="Collapse prompt box (Esc)"
+                aria-label="Collapse prompt box"
+              >
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span>Collapse</span>
+              </button>
+            </div>
+          )}
+
+          <div
+            className={
+              composerExpanded
+                ? 'flex-1 min-h-0 flex flex-col gap-2.5'
+                : 'flex items-end gap-2'
+            }
+          >
             <textarea
+              ref={composerTextareaRef}
               rows={2}
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -1815,23 +1872,62 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   void handleSend();
+                } else if (e.key === 'Escape' && composerExpanded) {
+                  e.preventDefault();
+                  setComposerExpanded(false);
                 }
               }}
               placeholder="Brainstorm lore, draft a table, or check continuity…"
-              className="flex-1 resize-none px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+              className={
+                composerExpanded
+                  ? 'flex-1 min-h-0 w-full resize-none px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1a73e8] leading-relaxed overflow-y-auto'
+                  : 'flex-1 min-h-[56px] max-h-[180px] resize-y px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1a73e8] leading-relaxed overflow-y-auto'
+              }
             />
-            <button
-              type="submit"
-              disabled={loading || !input.trim()}
-              className="p-2.5 rounded-xl bg-[#1a73e8] hover:bg-[#155ec2] disabled:opacity-45 text-white transition-colors min-h-[42px] min-w-[42px] flex items-center justify-center shrink-0"
-              aria-label="Send message to AI Co-Writer"
+            <div
+              className={
+                composerExpanded
+                  ? 'flex items-center justify-between gap-2 shrink-0'
+                  : 'flex flex-col items-center justify-between gap-1.5 shrink-0'
+              }
             >
-              <Send className="w-4 h-4" />
-            </button>
+              {composerExpanded ? (
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {input.length.toLocaleString()} {input.length === 1 ? 'char' : 'chars'} · Shift+Enter for new line
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setComposerExpanded(true);
+                    requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                  }}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:border-[#1a73e8] transition-colors min-h-[30px] min-w-[42px] flex items-center justify-center shrink-0"
+                  title="Expand prompt box"
+                  aria-label="Expand prompt box"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={loading || !input.trim()}
+                className={
+                  composerExpanded
+                    ? 'inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1a73e8] hover:bg-[#155ec2] disabled:opacity-45 text-white text-xs font-semibold transition-colors min-h-[40px] shrink-0 whitespace-nowrap'
+                    : 'p-2.5 rounded-xl bg-[#1a73e8] hover:bg-[#155ec2] disabled:opacity-45 text-white transition-colors min-h-[42px] min-w-[42px] flex items-center justify-center shrink-0'
+                }
+                aria-label="Send message to AI Co-Writer"
+              >
+                <Send className="w-4 h-4" />
+                {composerExpanded && <span>Send</span>}
+              </button>
+            </div>
           </div>
         </form>
         </>
         )}
+        </div>
         </aside>
       </div>
     </>
