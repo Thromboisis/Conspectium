@@ -9,6 +9,7 @@ import type {
   AiTokenUsageSummary,
   ChatMessage,
   ContextualSourceMatch,
+  InlineFollowUpTurn,
   LoreIndexStatus,
   PendingLookupRequest,
   WikiPage,
@@ -47,6 +48,7 @@ export async function sendAiChat(params: {
   contextPageIds?: string[];
   contextSnippetIds?: string[];
   contextExcerpts?: AiContextExcerpt[];
+  contextChatSessionIds?: string[];
   skipLookup?: boolean;
   model?: string;
 }): Promise<AiChatResponse> {
@@ -66,6 +68,7 @@ export async function sendAiChat(params: {
       contextPageIds: params.contextPageIds,
       contextSnippetIds: params.contextSnippetIds,
       contextExcerpts: params.contextExcerpts,
+      contextChatSessionIds: params.contextChatSessionIds,
       skipLookup: params.skipLookup,
       model: params.model || undefined,
     }),
@@ -122,6 +125,7 @@ export async function requestAiInlineRewrite(params: {
   contextPageIds?: string[];
   contextSnippetIds?: string[];
   contextExcerpts?: AiContextExcerpt[];
+  followUpHistory?: InlineFollowUpTurn[];
   model?: string;
 }): Promise<AiInlineResponse> {
   const response = await fetch('/api/ai/inline', {
@@ -137,6 +141,10 @@ export async function requestAiInlineRewrite(params: {
       contextPageIds: params.contextPageIds,
       contextSnippetIds: params.contextSnippetIds,
       contextExcerpts: params.contextExcerpts,
+      followUpHistory:
+        params.followUpHistory && params.followUpHistory.length > 0
+          ? params.followUpHistory
+          : undefined,
       model: params.model || undefined,
     }),
   });

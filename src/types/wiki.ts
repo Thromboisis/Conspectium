@@ -210,6 +210,8 @@ export const BLUEPRINT_LIMITS = {
 
 export type StyleSlotKey = 'normal' | 'h1' | 'h2' | 'h3' | 'h4' | 'quote';
 
+export type TextStyleAlign = 'left' | 'center' | 'right' | 'justify';
+
 export interface TextStyleRule {
   fontFamily: string;
   fontSize: string;
@@ -217,6 +219,7 @@ export interface TextStyleRule {
   color: string;
   italic?: boolean;
   uppercase?: boolean;
+  textAlign?: TextStyleAlign;
 }
 
 export interface PageStyleSet {
@@ -368,6 +371,7 @@ export interface ContextualSourceMatch {
     | 'pinned-context'
     | 'pinned-snippet'
     | 'pinned-excerpt'
+    | 'pinned-chat'
     | 'direct-match'
     | 'linked-neighbor'
     | 'ai-requested';
@@ -529,6 +533,11 @@ export interface ChatMessage {
   lookupReason?: string;
   autoFetchedCount?: number;
   tokenUsage?: AiTokenUsage;
+}
+
+export interface InlineFollowUpTurn {
+  instruction: string;
+  responseMarkdown: string;
 }
 
 export interface InlineDiffPreview {

@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
   Check,
   Copy,
   GripHorizontal,
@@ -27,7 +31,18 @@ import {
   STYLE_WEIGHT_OPTIONS,
   sanitizePageStyleSet,
 } from '../lib/pageStyleUtils';
-import type { PageStyleSet, StyleSlotKey, TextStyleRule } from '../types/wiki';
+import type { PageStyleSet, StyleSlotKey, TextStyleAlign, TextStyleRule } from '../types/wiki';
+
+const TEXT_ALIGN_OPTIONS: Array<{
+  value: TextStyleAlign;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { value: 'left', label: 'Align Left', icon: AlignLeft },
+  { value: 'center', label: 'Align Center', icon: AlignCenter },
+  { value: 'right', label: 'Align Right', icon: AlignRight },
+  { value: 'justify', label: 'Justify', icon: AlignJustify },
+];
 
 const PAPER_BG_SWATCHES = [
   { label: 'Crisp White', value: '#ffffff' },
@@ -587,6 +602,7 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
                     fontWeight: Number(editingDraft.h1.fontWeight),
                     fontStyle: editingDraft.h1.italic ? 'italic' : 'normal',
                     textTransform: editingDraft.h1.uppercase ? 'uppercase' : 'none',
+                    textAlign: editingDraft.h1.textAlign || 'left',
                     color: editingDraft.h1.color,
                     lineHeight: 1.2,
                   }}
@@ -600,6 +616,7 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
                     fontWeight: Number(editingDraft.h2.fontWeight),
                     fontStyle: editingDraft.h2.italic ? 'italic' : 'normal',
                     textTransform: editingDraft.h2.uppercase ? 'uppercase' : 'none',
+                    textAlign: editingDraft.h2.textAlign || 'left',
                     color: editingDraft.h2.color,
                     lineHeight: 1.25,
                   }}
@@ -612,6 +629,7 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
                     fontSize: editingDraft.normal.fontSize,
                     fontWeight: Number(editingDraft.normal.fontWeight),
                     fontStyle: editingDraft.normal.italic ? 'italic' : 'normal',
+                    textAlign: editingDraft.normal.textAlign || 'left',
                     color: editingDraft.normal.color,
                     lineHeight: editingDraft.lineHeight || DEFAULT_LINE_HEIGHT,
                     marginBottom: 0,
@@ -626,6 +644,7 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
                     fontSize: editingDraft.normal.fontSize,
                     fontWeight: Number(editingDraft.normal.fontWeight),
                     fontStyle: editingDraft.normal.italic ? 'italic' : 'normal',
+                    textAlign: editingDraft.normal.textAlign || 'left',
                     color: editingDraft.normal.color,
                     lineHeight: editingDraft.lineHeight || DEFAULT_LINE_HEIGHT,
                     marginTop: editingDraft.paragraphSpacing || DEFAULT_PARAGRAPH_SPACING,
@@ -635,118 +654,168 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
                   A second paragraph previews the exact gap between paragraphs and line rhythm
                   across longer lore entries.
                 </p>
+                <div
+                  className="rounded-lg border border-current/20 px-3 py-2 mt-2"
+                  style={{
+                    fontFamily: editingDraft.quote.fontFamily,
+                    fontSize: editingDraft.quote.fontSize,
+                    fontWeight: Number(editingDraft.quote.fontWeight),
+                    fontStyle: editingDraft.quote.italic ? 'italic' : 'normal',
+                    textTransform: editingDraft.quote.uppercase ? 'uppercase' : 'none',
+                    textAlign: editingDraft.quote.textAlign || 'left',
+                    color: editingDraft.quote.color,
+                    lineHeight: 1.5,
+                  }}
+                >
+                  “Quote &amp; callout blocks preview their own typography and alignment.”
+                </div>
               </div>
 
               {/* Per-Slot Typography Controls */}
               <div className="space-y-2">
                 {STYLE_SLOT_META.map(({ key, label }) => {
                   const rule = editingDraft[key];
+                  const activeAlign: TextStyleAlign = rule.textAlign || 'left';
                   return (
                     <div
                       key={key}
-                      className="p-2.5 rounded-xl border cx-border cx-surface flex flex-col md:flex-row md:items-center gap-2"
+                      className="p-2.5 rounded-xl border cx-border cx-surface flex flex-col md:flex-row md:items-start gap-2"
                     >
-                      <div className="md:w-32 shrink-0">
+                      <div className="md:w-32 shrink-0 md:pt-1.5">
                         <div className="text-xs font-semibold cx-heading">{label}</div>
                       </div>
 
-                      <div className="flex-1 grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center">
-                        {/* Font Family */}
-                        <select
-                          value={rule.fontFamily}
-                          onChange={(e) => updateSlot(key, { fontFamily: e.target.value })}
-                          className="col-span-2 sm:col-span-5 px-2 py-1.5 text-xs rounded-md border cx-border cx-canvas cx-heading"
-                          aria-label={`${label} font family`}
-                        >
-                          {!STYLE_FONT_OPTIONS.some((o) => o.value === rule.fontFamily) && (
-                            <option value={rule.fontFamily}>{rule.fontFamily}</option>
-                          )}
-                          {STYLE_FONT_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-
-                        {/* Size */}
-                        <select
-                          value={rule.fontSize}
-                          onChange={(e) => updateSlot(key, { fontSize: e.target.value })}
-                          className="col-span-1 sm:col-span-2 px-1.5 py-1.5 text-xs font-mono rounded-md border cx-border cx-canvas cx-heading"
-                          aria-label={`${label} font size`}
-                        >
-                          {!STYLE_SIZE_OPTIONS.includes(rule.fontSize) && (
-                            <option value={rule.fontSize}>{rule.fontSize}</option>
-                          )}
-                          {STYLE_SIZE_OPTIONS.map((sz) => (
-                            <option key={sz} value={sz}>
-                              {sz}
-                            </option>
-                          ))}
-                        </select>
-
-                        {/* Weight */}
-                        <select
-                          value={rule.fontWeight}
-                          onChange={(e) => updateSlot(key, { fontWeight: e.target.value })}
-                          className="col-span-1 sm:col-span-2 px-1.5 py-1.5 text-xs rounded-md border cx-border cx-canvas cx-heading"
-                          aria-label={`${label} font weight`}
-                        >
-                          {STYLE_WEIGHT_OPTIONS.map((w) => (
-                            <option key={w.value} value={w.value}>
-                              {w.label}
-                            </option>
-                          ))}
-                        </select>
-
-                        {/* Color + Italic + Uppercase */}
-                        <div className="col-span-2 sm:col-span-3 flex items-center justify-end gap-1">
-                          <input
-                            type="color"
-                            value={rule.color}
-                            onFocus={() => setActiveColorTarget(key)}
-                            onChange={(e) => {
-                              setActiveColorTarget(key);
-                              updateSlot(key, { color: e.target.value });
-                            }}
-                            className="w-8 h-7 rounded-md border cx-border cx-canvas p-0.5 cursor-pointer shrink-0"
-                            title={`${label} text color`}
-                            aria-label={`${label} text color`}
-                          />
-                          <CompactSaveColorButton
-                            compact
-                            color={rule.color}
-                            savedColors={savedColors}
-                            onSaveColor={(hex) => onSaveCustomColor?.(hex)}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => updateSlot(key, { italic: !rule.italic })}
-                            className={`p-1.5 rounded-md border text-xs transition-colors ${
-                              rule.italic
-                                ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
-                                : 'cx-border cx-canvas cx-muted hover:text-[var(--cx-heading)]'
-                            }`}
-                            title="Toggle Italic"
-                            aria-label={`Toggle italic for ${label}`}
+                      <div className="flex-1 space-y-1.5">
+                        {/* Primary row: Font Family, Size, Weight */}
+                        <div className="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center">
+                          {/* Font Family */}
+                          <select
+                            value={rule.fontFamily}
+                            onChange={(e) => updateSlot(key, { fontFamily: e.target.value })}
+                            className="col-span-2 sm:col-span-6 px-2 py-1.5 text-xs rounded-md border cx-border cx-canvas cx-heading"
+                            aria-label={`${label} font family`}
                           >
-                            <Italic className="w-3.5 h-3.5" />
-                          </button>
-                          {key !== 'normal' && (
+                            {!STYLE_FONT_OPTIONS.some((o) => o.value === rule.fontFamily) && (
+                              <option value={rule.fontFamily}>{rule.fontFamily}</option>
+                            )}
+                            {STYLE_FONT_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+
+                          {/* Size */}
+                          <select
+                            value={rule.fontSize}
+                            onChange={(e) => updateSlot(key, { fontSize: e.target.value })}
+                            className="col-span-1 sm:col-span-3 px-1.5 py-1.5 text-xs font-mono rounded-md border cx-border cx-canvas cx-heading"
+                            aria-label={`${label} font size`}
+                          >
+                            {!STYLE_SIZE_OPTIONS.includes(rule.fontSize) && (
+                              <option value={rule.fontSize}>{rule.fontSize}</option>
+                            )}
+                            {STYLE_SIZE_OPTIONS.map((sz) => (
+                              <option key={sz} value={sz}>
+                                {sz}
+                              </option>
+                            ))}
+                          </select>
+
+                          {/* Weight */}
+                          <select
+                            value={rule.fontWeight}
+                            onChange={(e) => updateSlot(key, { fontWeight: e.target.value })}
+                            className="col-span-1 sm:col-span-3 px-1.5 py-1.5 text-xs rounded-md border cx-border cx-canvas cx-heading"
+                            aria-label={`${label} font weight`}
+                          >
+                            {STYLE_WEIGHT_OPTIONS.map((w) => (
+                              <option key={w.value} value={w.value}>
+                                {w.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Secondary row: Color + Style Toggles + Text Alignment */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="color"
+                              value={rule.color}
+                              onFocus={() => setActiveColorTarget(key)}
+                              onChange={(e) => {
+                                setActiveColorTarget(key);
+                                updateSlot(key, { color: e.target.value });
+                              }}
+                              className="w-8 h-7 rounded-md border cx-border cx-canvas p-0.5 cursor-pointer shrink-0"
+                              title={`${label} text color`}
+                              aria-label={`${label} text color`}
+                            />
+                            <CompactSaveColorButton
+                              compact
+                              color={rule.color}
+                              savedColors={savedColors}
+                              onSaveColor={(hex) => onSaveCustomColor?.(hex)}
+                            />
                             <button
                               type="button"
-                              onClick={() => updateSlot(key, { uppercase: !rule.uppercase })}
-                              className={`px-1.5 py-1 rounded-md border text-[10px] font-bold tracking-wider transition-colors min-h-[28px] ${
-                                rule.uppercase
+                              onClick={() => updateSlot(key, { italic: !rule.italic })}
+                              className={`p-1.5 rounded-md border text-xs transition-colors ${
+                                rule.italic
                                   ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
                                   : 'cx-border cx-canvas cx-muted hover:text-[var(--cx-heading)]'
                               }`}
-                              title="Toggle ALL CAPS"
-                              aria-label={`Toggle uppercase for ${label}`}
+                              title="Toggle Italic"
+                              aria-label={`Toggle italic for ${label}`}
+                              aria-pressed={Boolean(rule.italic)}
                             >
-                              AA
+                              <Italic className="w-3.5 h-3.5" />
                             </button>
-                          )}
+                            {key !== 'normal' && (
+                              <button
+                                type="button"
+                                onClick={() => updateSlot(key, { uppercase: !rule.uppercase })}
+                                className={`px-1.5 py-1 rounded-md border text-[10px] font-bold tracking-wider transition-colors min-h-[28px] ${
+                                  rule.uppercase
+                                    ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                                    : 'cx-border cx-canvas cx-muted hover:text-[var(--cx-heading)]'
+                                }`}
+                                title="Toggle ALL CAPS"
+                                aria-label={`Toggle uppercase for ${label}`}
+                                aria-pressed={Boolean(rule.uppercase)}
+                              >
+                                AA
+                              </button>
+                            )}
+                          </div>
+
+                          <div
+                            className="inline-flex items-center rounded-md border cx-border cx-canvas p-0.5 gap-0.5"
+                            role="group"
+                            aria-label={`${label} text alignment`}
+                          >
+                            {TEXT_ALIGN_OPTIONS.map(({ value, label: alignLabel, icon: AlignIcon }) => {
+                              const isSelected = activeAlign === value;
+                              return (
+                                <button
+                                  key={value}
+                                  type="button"
+                                  onClick={() => updateSlot(key, { textAlign: value })}
+                                  className={`p-1.5 rounded transition-colors ${
+                                    isSelected
+                                      ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                                      : 'cx-muted hover:text-[var(--cx-heading)]'
+                                  }`}
+                                  title={`${label}: ${alignLabel}`}
+                                  aria-label={`${label}: ${alignLabel}`}
+                                  aria-pressed={isSelected}
+                                >
+                                  <AlignIcon className="w-3.5 h-3.5" />
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
                     </div>

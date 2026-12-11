@@ -1,4 +1,5 @@
 import type {
+  AiChatSession,
   AiContextExcerpt,
   ContextualSourceMatch,
   RequestedLookupPage,
@@ -72,6 +73,8 @@ const CURRENT_PAGE_MAX_CHARS = 150000;
 const PINNED_PAGE_MAX_CHARS = 25000;
 const PINNED_TOTAL_MAX_CHARS = 55000;
 const PINNED_EXTRA_MAX_CHARS = 45000;
+const PINNED_CHAT_MAX_CHARS = 18000;
+const PINNED_CHATS_TOTAL_MAX_CHARS = 36000;
 const REQUESTED_PAGE_MAX_CHARS = 25000;
 const REQUESTED_TOTAL_MAX_CHARS = 60000;
 
@@ -338,6 +341,66 @@ function appendPinnedSnippetsAndExcerpts(params: {
   }
 }
 
+function appendPinnedChatSessions(params: {
+  parts: string[];
+  matchedSources: ContextualSourceMatch[];
+  allChatSessions?: AiChatSession[];
+  pinnedContextChatSessionIds?: string[];
+}): void {
+  const {
+    parts,
+    matchedSources,
+    allChatSessions = [],
+    pinnedContextChatSessionIds = [],
+  } = params;
+
+  const uniqueChatIds = Array.from(new Set(pinnedContextChatSessionIds))
+    .filter((id) => typeof id === 'string' && id.trim().length > 0)
+    .slice(0, 3);
+  if (uniqueChatIds.length === 0 || allChatSessions.length === 0) return;
+
+  const sessionById = new Map(allChatSessions.map((s) => [s.id, s]));
+  let remainingBudget = PINNED_CHATS_TOTAL_MAX_CHARS;
+  const chatBlocks: string[] = [];
+
+  for (const sessionId of uniqueChatIds) {
+    if (remainingBudget <= 200) break;
+    const session = sessionById.get(sessionId);
+    if (!session || !Array.isArray(session.messages) || session.messages.length === 0) continue;
+
+    const transcript = session.messages
+      .filter((m) => m && typeof m.content === 'string' && m.content.trim().length > 0)
+      .map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.content.trim()}`)
+      .join('\n\n');
+    if (!transcript) continue;
+
+    const take = Math.min(transcript.length, PINNED_CHAT_MAX_CHARS, remainingBudget);
+    const body = truncateWithNotice(transcript, take);
+    const metaParts: string[] = [];
+    if (session.pageTitle?.trim()) metaParts.push(`Page: ${session.pageTitle.trim()}`);
+    if (session.updatedAt) {
+      metaParts.push(new Date(session.updatedAt).toISOString().slice(0, 10));
+    }
+    const metaSuffix = metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : '';
+    chatBlocks.push(`--- [Past Chat: "${session.title}"${metaSuffix}] ---\n${body}`);
+    remainingBudget -= take;
+    matchedSources.push({
+      id: session.id,
+      title: session.title,
+      icon: '💬',
+      path: `Past Chat / ${session.title}`,
+      score: 100,
+      reason: 'pinned-chat',
+    });
+  }
+
+  if (chatBlocks.length > 0) {
+    parts.push(
+      `=== PINNED PREVIOUS CO-WRITER CONVERSATIONS (REFER TO THIS PRIOR DISCUSSION AS CONTEXT) ===\n${chatBlocks.join('\n\n')}`
+    );
+  }
+}
+
 /**
  * Summary-First Context Builder for the Two-Step AI Lookup Workflow.
  * Pass 1 sends only the currently open page + any pinned reference pages + compact summarized index.
@@ -352,6 +415,8 @@ export function buildSummaryFirstContext(params: {
   allSnippets?: WikiSnippet[];
   pinnedContextSnippetIds?: string[];
   pinnedContextExcerpts?: AiContextExcerpt[];
+  allChatSessions?: AiChatSession[];
+  pinnedContextChatSessionIds?: string[];
   requestedFullPageIds?: string[];
   maxFullPageChars?: number;
   maxTotalFullChars?: number;
@@ -365,6 +430,8 @@ export function buildSummaryFirstContext(params: {
     allSnippets = [],
     pinnedContextSnippetIds = [],
     pinnedContextExcerpts = [],
+    allChatSessions = [],
+    pinnedContextChatSessionIds = [],
     requestedFullPageIds = [],
     maxFullPageChars = REQUESTED_PAGE_MAX_CHARS,
     maxTotalFullChars = REQUESTED_TOTAL_MAX_CHARS,
@@ -434,6 +501,13 @@ export function buildSummaryFirstContext(params: {
       allSnippets,
       pinnedContextSnippetIds,
       pinnedContextExcerpts,
+    });
+
+    appendPinnedChatSessions({
+      parts,
+      matchedSources,
+      allChatSessions,
+      pinnedContextChatSessionIds,
     });
 
     const contextBlock = parts.join('\n\n');
@@ -564,6 +638,13 @@ export function buildSummaryFirstContext(params: {
     allSnippets,
     pinnedContextSnippetIds,
     pinnedContextExcerpts,
+  });
+
+  appendPinnedChatSessions({
+    parts,
+    matchedSources,
+    allChatSessions,
+    pinnedContextChatSessionIds,
   });
 
   const contextBlock = parts.join('\n\n');

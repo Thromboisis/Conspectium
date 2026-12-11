@@ -5,7 +5,12 @@ import express from 'express';
 import type http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { AiContextExcerpt, CustomThemeDefinition, ThemeId } from './src/types/wiki';
+import type {
+  AiContextExcerpt,
+  CustomThemeDefinition,
+  InlineFollowUpTurn,
+  ThemeId,
+} from './src/types/wiki';
 import { DEFAULT_STYLE_SET_ID, getAllStyleSets } from './src/lib/pageStyleUtils';
 import {
   combineTokenUsage,
@@ -796,7 +801,7 @@ export async function startCodexiaServer(
       params.useFullWikiContext
         ? '- Review the provided Summarized Wiki Lore Index and any full articles carefully before drafting so names, factions, realms, dates, and mechanics stay consistent. Explicitly flag any lore contradictions if the request conflicts with existing articles.'
         : '- Review the provided currently open page and any pinned reference pages carefully before answering or drafting.',
-      '- Whenever PINNED REFERENCE & GUIDELINE PAGES, PINNED REFERENCE SNIPPETS, or PINNED HIGHLIGHTED EXCERPTS are provided (such as writing style guides, tone rules, reusable lore templates, or highlighted selections), strictly follow and apply those guidelines and details in your response.',
+      '- Whenever PINNED REFERENCE & GUIDELINE PAGES, PINNED REFERENCE SNIPPETS, PINNED HIGHLIGHTED EXCERPTS, or PINNED PREVIOUS CO-WRITER CONVERSATIONS are provided (such as writing style guides, tone rules, reusable lore templates, highlighted selections, or prior chat threads the author wants to revisit), carefully reference and build upon them in your response.',
       '- Reference existing wiki pages using exact [[Page Title]] double-bracket syntax whenever you mention them so the author can insert live clickable links.',
       '- Format responses in clean Markdown (##/### headings, bullet lists, > callout blockquotes, and GitHub-Flavored Markdown tables whenever comparison tables, stat blocks, or timelines fit).',
       '- When the author asks you to reformat, restructure, strip content into a template, or apply heading styles across the currently open page, cover EVERY section from start to finish and output clean Markdown so they can apply it directly with "Replace Current Page".',
@@ -808,7 +813,7 @@ export async function startCodexiaServer(
         lines.push(
           '',
           'TWO-STEP ON-DEMAND LOOKUP PROTOCOL:',
-          '- You currently have the FULL TEXT of the currently open page (if any), any PINNED REFERENCE PAGES/SNIPPETS/EXCERPTS, and compact SUMMARIES of all other wiki pages.',
+          '- You currently have the FULL TEXT of the currently open page (if any), any PINNED REFERENCE PAGES/SNIPPETS/EXCERPTS/PAST CHATS, and compact SUMMARIES of all other wiki pages.',
           '- If the summaries, pinned reference pages, and open page are sufficient to give an accurate, helpful answer, respond normally right away.',
           '- ONLY if you genuinely need the full text of 1 to 5 specific other pages from the index (for exact quotes, table numbers, detailed faction/character rules, or deep continuity checking), respond with NOTHING ELSE except this exact XML+JSON block:',
           '<codexia_lookup>',
@@ -846,6 +851,7 @@ export async function startCodexiaServer(
         contextPageIds,
         contextSnippetIds,
         contextExcerpts,
+        contextChatSessionIds,
         skipLookup,
         model: requestedModel,
       } = req.body as {
@@ -857,6 +863,7 @@ export async function startCodexiaServer(
         contextPageIds?: string[];
         contextSnippetIds?: string[];
         contextExcerpts?: AiContextExcerpt[];
+        contextChatSessionIds?: string[];
         skipLookup?: boolean;
         model?: string;
       };
@@ -923,6 +930,17 @@ export async function startCodexiaServer(
             }))
         : [];
 
+      const pinnedContextChatSessionIds = Array.isArray(contextChatSessionIds)
+        ? Array.from(
+            new Set(
+              contextChatSessionIds
+                .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+                .map((id) => id.trim())
+            )
+          ).slice(0, 3)
+        : [];
+      const allChatSessions = pinnedContextChatSessionIds.length > 0 ? listAiChatSessions() : [];
+
       const aiInfo = getActiveAiInfo();
       const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;
       const currentPageTitle = currentPageId
@@ -945,6 +963,8 @@ export async function startCodexiaServer(
         allSnippets,
         pinnedContextSnippetIds,
         pinnedContextExcerpts,
+        allChatSessions,
+        pinnedContextChatSessionIds,
         requestedFullPageIds: hasApprovedSelection ? approvedPageIds : [],
       });
 
@@ -1027,6 +1047,8 @@ export async function startCodexiaServer(
             allSnippets,
             pinnedContextSnippetIds,
             pinnedContextExcerpts,
+            allChatSessions,
+            pinnedContextChatSessionIds,
             requestedFullPageIds: requestedIds,
           });
           const pass2System = buildChatSystemInstruction({
@@ -1138,6 +1160,7 @@ export async function startCodexiaServer(
         contextPageIds,
         contextSnippetIds,
         contextExcerpts,
+        followUpHistory,
         model: requestedModel,
       } = req.body as {
         selectedText?: string;
@@ -1149,12 +1172,33 @@ export async function startCodexiaServer(
         contextPageIds?: string[];
         contextSnippetIds?: string[];
         contextExcerpts?: AiContextExcerpt[];
+        followUpHistory?: InlineFollowUpTurn[];
         model?: string;
       };
 
       const trimmedSelection = typeof selectedText === 'string' ? selectedText.trim() : '';
       const trimmedSurrounding =
         typeof surroundingContext === 'string' ? surroundingContext.trim().slice(0, 2000) : '';
+
+      const sanitizedFollowUpHistory: InlineFollowUpTurn[] = Array.isArray(followUpHistory)
+        ? followUpHistory
+            .filter(
+              (turn): turn is InlineFollowUpTurn =>
+                Boolean(
+                  turn &&
+                    typeof turn === 'object' &&
+                    typeof turn.instruction === 'string' &&
+                    turn.instruction.trim() &&
+                    typeof turn.responseMarkdown === 'string' &&
+                    turn.responseMarkdown.trim()
+                )
+            )
+            .slice(-8)
+            .map((turn) => ({
+              instruction: turn.instruction.trim().slice(0, 2000),
+              responseMarkdown: turn.responseMarkdown.trim().slice(0, 80000),
+            }))
+        : [];
 
       if (!instruction || !instruction.trim()) {
         res.status(400).json({ error: 'An instruction is required.' });
@@ -1240,37 +1284,53 @@ export async function startCodexiaServer(
         ? trimmedSurrounding.slice(0, 350)
         : trimmedSurrounding;
 
+      const isFollowUp = sanitizedFollowUpHistory.length > 0;
       const systemInstruction = [
         'You are an inline editorial co-writer for a worldbuilding wiki.',
         isDraftAtCursor
           ? 'Draft new wiki content to be inserted directly at the author cursor position according to the author instruction.'
           : 'Transform, expand, or restructure the selected excerpt according to the author instruction.',
         'CRITICAL OUTPUT RULES:',
-        isDraftAtCursor
-          ? '- Output ONLY the finished Markdown content to insert at the cursor. Do NOT include conversational filler, greetings, or explanations before or after the content.'
-          : '- Output ONLY the finished replacement content in clean Markdown. Do NOT include conversational filler, greetings, or explanations before or after the content.',
+        isFollowUp
+          ? '- The author is following up on your previous inline response. If they ask for a refinement, variation, rewrite, or edit, output ONLY the updated finished Markdown content ready to insert (no conversational filler, greetings, or preamble). If they ask a direct question about your draft, lore reasoning, or brainstorm alternatives, answer concisely in clean Markdown.'
+          : isDraftAtCursor
+            ? '- Output ONLY the finished Markdown content to insert at the cursor. Do NOT include conversational filler, greetings, or explanations before or after the content.'
+            : '- Output ONLY the finished replacement content in clean Markdown. Do NOT include conversational filler, greetings, or explanations before or after the content.',
         '- Whenever PINNED REFERENCE & GUIDELINE PAGES, PINNED REFERENCE SNIPPETS, or PINNED HIGHLIGHTED EXCERPTS are provided (such as writing style guides, tone rules, reusable snippets, or highlighted text), strictly follow and apply those guidelines when rephrasing, rewriting, or drafting.',
         '- If the user asks for a table (e.g., comparison table, blue-header table, stat table), output a clean GitHub-Flavored Markdown table with clear headers.',
         '- Preserve consistency with the provided relevant wiki articles and use [[Page Title]] links when referencing existing pages.',
         retrieval.contextBlock ? `\n${retrieval.contextBlock}` : '',
       ].join('\n');
 
-      const prompt = isDraftAtCursor
+      const buildInitialPrompt = (initialInstruction: string) =>
+        isDraftAtCursor
+          ? [
+              `Target page: "${currentPageTitle || 'Untitled Page'}"`,
+              cursorAnchor
+                ? `Cursor position anchor (text right around the cursor):\n"""\n${cursorAnchor}\n"""`
+                : 'Cursor is placed in the page body where new content will be inserted.',
+              `Author instruction: ${initialInstruction.slice(0, 2000)}`,
+            ].join('\n\n')
+          : `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${trimmedSelection.slice(0, 150000)}\n"""\n\nAuthor instruction: ${initialInstruction.slice(0, 2000)}`;
+
+      const messages: Array<{ role: 'user' | 'assistant'; content: string }> = isFollowUp
         ? [
-            `Target page: "${currentPageTitle || 'Untitled Page'}"`,
-            cursorAnchor
-              ? `Cursor position anchor (text right around the cursor):\n"""\n${cursorAnchor}\n"""`
-              : 'Cursor is placed in the page body where new content will be inserted.',
-            `Author instruction: ${instruction.slice(0, 2000)}`,
-          ].join('\n\n')
-        : `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${trimmedSelection.slice(0, 150000)}\n"""\n\nAuthor instruction: ${instruction.slice(0, 2000)}`;
+            { role: 'user', content: buildInitialPrompt(sanitizedFollowUpHistory[0].instruction) },
+            { role: 'assistant', content: sanitizedFollowUpHistory[0].responseMarkdown },
+            ...sanitizedFollowUpHistory.slice(1).flatMap((turn) => [
+              { role: 'user' as const, content: `Follow-up instruction: ${turn.instruction}` },
+              { role: 'assistant' as const, content: turn.responseMarkdown },
+            ]),
+            { role: 'user', content: `Follow-up instruction: ${instruction.trim().slice(0, 2000)}` },
+          ]
+        : [{ role: 'user', content: buildInitialPrompt(instruction.trim()) }];
 
       const aiInfo = getActiveAiInfo();
       const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;
 
       const inlineResult = await generateAiCompletionWithUsage({
         systemInstruction,
-        messages: [{ role: 'user', content: prompt }],
+        messages,
         model: effectiveModel,
       });
       const rewrittenMarkdown = inlineResult.text;

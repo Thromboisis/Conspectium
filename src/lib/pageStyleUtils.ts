@@ -3,6 +3,7 @@ import {
   isHexColorDark,
   type PageStyleSet,
   type StyleSlotKey,
+  type TextStyleAlign,
   type TextStyleRule,
   type WikiPage,
   type WorkspaceProfile,
@@ -257,6 +258,16 @@ const FONT_SIZE_PATTERN = /^\d{1,3}(?:\.\d+)?(px|rem|em)$/;
 const LINE_HEIGHT_PATTERN = /^(?:1(?:\.\d{1,2})?|2(?:\.\d{1,2})?|3(?:\.0{1,2})?)$/;
 const PARAGRAPH_SPACING_PATTERN = /^(\d{1,2}(?:\.\d{1,2})?)(px|rem)$/;
 const VALID_WEIGHTS = new Set(['400', '500', '600', '700']);
+const VALID_TEXT_ALIGNS = new Set<TextStyleAlign>(['left', 'center', 'right', 'justify']);
+
+export function sanitizeTextAlign(
+  raw: unknown,
+  fallback: TextStyleAlign = 'left'
+): TextStyleAlign {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().toLowerCase() as TextStyleAlign;
+  return VALID_TEXT_ALIGNS.has(cleaned) ? cleaned : fallback;
+}
 
 export function sanitizeLineHeight(raw: unknown, fallback = DEFAULT_LINE_HEIGHT): string {
   if (typeof raw !== 'string' && typeof raw !== 'number') return fallback;
@@ -290,7 +301,12 @@ function sanitizeFontFamily(raw: unknown, fallback: string): string {
 }
 
 function sanitizeTextStyleRule(raw: unknown, fallback: TextStyleRule): TextStyleRule {
-  if (!raw || typeof raw !== 'object') return { ...fallback };
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...fallback,
+      textAlign: sanitizeTextAlign(fallback.textAlign, 'left'),
+    };
+  }
   const obj = raw as Record<string, unknown>;
   const fontSizeRaw = typeof obj.fontSize === 'string' ? obj.fontSize.trim() : '';
   const fontWeightRaw = typeof obj.fontWeight === 'string' ? obj.fontWeight.trim() : '';
@@ -301,6 +317,7 @@ function sanitizeTextStyleRule(raw: unknown, fallback: TextStyleRule): TextStyle
     color: normalizeHex(obj.color, fallback.color),
     italic: typeof obj.italic === 'boolean' ? obj.italic : Boolean(fallback.italic),
     uppercase: typeof obj.uppercase === 'boolean' ? obj.uppercase : Boolean(fallback.uppercase),
+    textAlign: sanitizeTextAlign(obj.textAlign, fallback.textAlign || 'left'),
   };
 }
 
@@ -406,6 +423,7 @@ export function buildPageStyleCssVars(styleSet: PageStyleSet): CSSProperties {
     '--page-normal-weight': styleSet.normal.fontWeight,
     '--page-normal-color': styleSet.normal.color,
     '--page-normal-style': styleSet.normal.italic ? 'italic' : 'normal',
+    '--page-normal-align': sanitizeTextAlign(styleSet.normal.textAlign, 'left'),
 
     '--page-h1-font': styleSet.h1.fontFamily,
     '--page-h1-size': styleSet.h1.fontSize,
@@ -413,6 +431,7 @@ export function buildPageStyleCssVars(styleSet: PageStyleSet): CSSProperties {
     '--page-h1-color': styleSet.h1.color,
     '--page-h1-style': styleSet.h1.italic ? 'italic' : 'normal',
     '--page-h1-transform': styleSet.h1.uppercase ? 'uppercase' : 'none',
+    '--page-h1-align': sanitizeTextAlign(styleSet.h1.textAlign, 'left'),
 
     '--page-h2-font': styleSet.h2.fontFamily,
     '--page-h2-size': styleSet.h2.fontSize,
@@ -420,6 +439,7 @@ export function buildPageStyleCssVars(styleSet: PageStyleSet): CSSProperties {
     '--page-h2-color': styleSet.h2.color,
     '--page-h2-style': styleSet.h2.italic ? 'italic' : 'normal',
     '--page-h2-transform': styleSet.h2.uppercase ? 'uppercase' : 'none',
+    '--page-h2-align': sanitizeTextAlign(styleSet.h2.textAlign, 'left'),
 
     '--page-h3-font': styleSet.h3.fontFamily,
     '--page-h3-size': styleSet.h3.fontSize,
@@ -427,6 +447,7 @@ export function buildPageStyleCssVars(styleSet: PageStyleSet): CSSProperties {
     '--page-h3-color': styleSet.h3.color,
     '--page-h3-style': styleSet.h3.italic ? 'italic' : 'normal',
     '--page-h3-transform': styleSet.h3.uppercase ? 'uppercase' : 'none',
+    '--page-h3-align': sanitizeTextAlign(styleSet.h3.textAlign, 'left'),
 
     '--page-h4-font': styleSet.h4.fontFamily,
     '--page-h4-size': styleSet.h4.fontSize,
@@ -434,6 +455,7 @@ export function buildPageStyleCssVars(styleSet: PageStyleSet): CSSProperties {
     '--page-h4-color': styleSet.h4.color,
     '--page-h4-style': styleSet.h4.italic ? 'italic' : 'normal',
     '--page-h4-transform': styleSet.h4.uppercase ? 'uppercase' : 'none',
+    '--page-h4-align': sanitizeTextAlign(styleSet.h4.textAlign, 'left'),
 
     '--page-quote-font': styleSet.quote.fontFamily,
     '--page-quote-size': styleSet.quote.fontSize,
@@ -441,5 +463,6 @@ export function buildPageStyleCssVars(styleSet: PageStyleSet): CSSProperties {
     '--page-quote-color': styleSet.quote.color,
     '--page-quote-style': styleSet.quote.italic ? 'italic' : 'normal',
     '--page-quote-transform': styleSet.quote.uppercase ? 'uppercase' : 'none',
+    '--page-quote-align': sanitizeTextAlign(styleSet.quote.textAlign, 'left'),
   } as CSSProperties;
 }

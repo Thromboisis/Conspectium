@@ -11,6 +11,7 @@ import {
   Cpu,
   FileCheck2,
   FilePlus2,
+  History,
   Loader2,
   Maximize2,
   MessageSquare,
@@ -182,6 +183,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   const [expandedInlineId, setExpandedInlineId] = useState<string | null>(null);
   const [copiedHistoryId, setCopiedHistoryId] = useState<string | null>(null);
   const [insertedHistoryId, setInsertedHistoryId] = useState<string | null>(null);
+  const [pinnedContextChatSessionIds, setPinnedContextChatSessionIds] = useState<string[]>([]);
 
   // Checked page IDs per pending lookup message ID
   const [selectedLookupIds, setSelectedLookupIds] = useState<Record<string, string[]>>({});
@@ -311,6 +313,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   const handleResumeChatSession = (session: AiChatSession) => {
     setActiveSessionId(session.id);
     setMessages(session.messages);
+    setPinnedContextChatSessionIds((prev) => prev.filter((id) => id !== session.id));
     setSelectedLookupIds({});
     setError(null);
     setLastFailedAction(null);
@@ -319,10 +322,47 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     setActiveTab('chat');
   };
 
+  const togglePinChatSession = (sessionId: string) => {
+    setPinnedContextChatSessionIds((prev) => {
+      if (prev.includes(sessionId)) {
+        return prev.filter((id) => id !== sessionId);
+      }
+      if (prev.length >= 3) {
+        return prev;
+      }
+      return [...prev, sessionId];
+    });
+    if (activeSessionId === sessionId) {
+      setActiveSessionId(null);
+      setMessages([]);
+      setSelectedLookupIds({});
+      setError(null);
+      setLastFailedAction(null);
+      setCreatingForMsgId(null);
+      setConfirmReplaceMsgId(null);
+    }
+  };
+
+  const handleStartNewChatWithSessionContext = (sessionId: string) => {
+    setPinnedContextChatSessionIds((prev) => {
+      if (prev.includes(sessionId)) return prev;
+      return [...prev.slice(-2), sessionId];
+    });
+    startNewChat();
+  };
+
+  const formatChatSessionTranscript = (session: AiChatSession): string => {
+    return session.messages
+      .filter((m) => !m.pendingLookup && m.content.trim().length > 0)
+      .map((m) => `${m.role === 'assistant' ? 'Assistant' : 'You'}:\n${m.content.trim()}`)
+      .join('\n\n');
+  };
+
   const handleDeleteChatSession = async (sessionId: string) => {
     try {
       await deleteAiChatSessionRemote(sessionId);
       setChatSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setPinnedContextChatSessionIds((prev) => prev.filter((id) => id !== sessionId));
       if (activeSessionId === sessionId) {
         setActiveSessionId(null);
       }
@@ -453,6 +493,9 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     setLastFailedAction(null);
 
     try {
+      const effectivePinnedChatIds = pinnedContextChatSessionIds.filter(
+        (id) => id !== activeSessionId
+      );
       const result = await sendAiChat({
         messages: history,
         currentPage,
@@ -461,6 +504,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         contextPageIds: pinnedContextPageIds,
         contextSnippetIds: pinnedContextSnippetIds,
         contextExcerpts: pinnedContextExcerpts,
+        contextChatSessionIds: effectivePinnedChatIds,
         model: effectiveModel || undefined,
       });
       if (result.tokenUsageSummary) {
@@ -565,6 +609,9 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     setLastFailedAction(null);
 
     try {
+      const effectivePinnedChatIds = pinnedContextChatSessionIds.filter(
+        (id) => id !== activeSessionId
+      );
       const result = await sendAiChat({
         messages: historyWithoutPending,
         currentPage,
@@ -574,6 +621,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         contextPageIds: pinnedContextPageIds,
         contextSnippetIds: pinnedContextSnippetIds,
         contextExcerpts: pinnedContextExcerpts,
+        contextChatSessionIds: effectivePinnedChatIds,
         skipLookup,
         model: effectiveModel || undefined,
       });
@@ -936,64 +984,165 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                     )}
                   </div>
                 ) : (
-                  filteredChatSessions.map((session) => {
-                    const isCurrent = session.id === activeSessionId;
-                    return (
-                      <div
-                        key={session.id}
-                        className={`rounded-xl border transition-colors bg-white dark:bg-[#0d1117] ${
-                          isCurrent
-                            ? 'border-[#1a73e8]/60'
-                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="p-3 flex items-start justify-between gap-2">
+                  <>
+                    {pinnedContextChatSessionIds.length > 0 && (
+                      <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-[11px] font-medium text-emerald-800 dark:text-emerald-300 tabular-nums">
+                          {pinnedContextChatSessionIds.length}{' '}
+                          {pinnedContextChatSessionIds.length === 1 ? 'past chat' : 'past chats'}{' '}
+                          pinned as context
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            onClick={() => handleResumeChatSession(session)}
-                            className="flex-1 min-w-0 text-left space-y-1"
+                            onClick={() => setPinnedContextChatSessionIds([])}
+                            className="text-[11px] text-slate-600 dark:text-slate-300 hover:underline whitespace-nowrap"
                           >
-                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
-                              {session.title}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              <span>
-                                {session.messages.length}{' '}
-                                {session.messages.length === 1 ? 'msg' : 'msgs'}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span>{formatRelativeTime(session.updatedAt)}</span>
-                              {session.model && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="font-mono truncate max-w-[130px]">
-                                    {session.model}
-                                  </span>
-                                </>
-                              )}
-                              {session.pageTitle && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="truncate max-w-[150px]">
-                                    {session.pageTitle}
-                                  </span>
-                                </>
-                              )}
-                            </div>
+                            Clear
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleDeleteChatSession(session.id)}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors shrink-0"
-                            title="Delete conversation"
-                            aria-label={`Delete conversation ${session.title}`}
+                            onClick={startNewChat}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md bg-[#1a73e8] hover:bg-[#155ec2] text-white transition-colors whitespace-nowrap"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Plus className="w-3 h-3" />
+                            <span>Start New Chat</span>
                           </button>
                         </div>
                       </div>
-                    );
-                  })
+                    )}
+                    {filteredChatSessions.map((session) => {
+                      const isCurrent = session.id === activeSessionId;
+                      const isPinnedAsContext = pinnedContextChatSessionIds.includes(session.id);
+                      const pinLimitReached =
+                        !isPinnedAsContext && pinnedContextChatSessionIds.length >= 3;
+                      return (
+                        <div
+                          key={session.id}
+                          className={`rounded-xl border transition-colors bg-white dark:bg-[#0d1117] ${
+                            isPinnedAsContext
+                              ? 'border-emerald-500/50'
+                              : isCurrent
+                                ? 'border-[#1a73e8]/60'
+                                : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="p-3 space-y-2">
+                            <div className="flex items-start justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleResumeChatSession(session)}
+                                className="flex-1 min-w-0 text-left space-y-1"
+                              >
+                                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
+                                  {session.title}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                  <span>
+                                    {session.messages.length}{' '}
+                                    {session.messages.length === 1 ? 'msg' : 'msgs'}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{formatRelativeTime(session.updatedAt)}</span>
+                                  {session.model && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono truncate max-w-[130px]">
+                                        {session.model}
+                                      </span>
+                                    </>
+                                  )}
+                                  {session.pageTitle && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="truncate max-w-[150px]">
+                                        {session.pageTitle}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteChatSession(session.id)}
+                                className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors shrink-0"
+                                title="Delete conversation"
+                                aria-label={`Delete conversation ${session.title}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800/80">
+                              <button
+                                type="button"
+                                disabled={pinLimitReached}
+                                onClick={() => togglePinChatSession(session.id)}
+                                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 ${
+                                  isPinnedAsContext
+                                    ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                                title={
+                                  isPinnedAsContext
+                                    ? 'Remove this conversation from chat context'
+                                    : pinLimitReached
+                                      ? 'Up to 3 past chats can be attached at once'
+                                      : 'Attach this conversation as context for a new chat'
+                                }
+                              >
+                                {isPinnedAsContext ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>In Context</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <History className="w-3 h-3" />
+                                    <span>Add as Context</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleStartNewChatWithSessionContext(session.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md bg-[#1a73e8]/10 dark:bg-[#1a73e8]/20 text-[#1a73e8] dark:text-blue-400 hover:bg-[#1a73e8]/20 transition-colors whitespace-nowrap shrink-0"
+                                title="Start a fresh chat with this past conversation attached as context"
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>New Chat + Context</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyText(
+                                    `session:${session.id}`,
+                                    formatChatSessionTranscript(session)
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                                title="Copy full conversation transcript"
+                              >
+                                {copiedHistoryId === `session:${session.id}` ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-500" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy Chat</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </>
                 )
               ) : filteredInlineEntries.length === 0 ? (
                 <div className="text-center py-8 px-3">
@@ -1383,7 +1532,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
             </div>
           )}
 
-          {/* Pinned Reference Pages, Snippets & Highlighted Excerpts */}
+          {/* Pinned Reference Pages, Snippets, Highlighted Excerpts & Past Chats */}
           <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-1.5">
             <ContextPagesSelector
               allPages={allPages}
@@ -1396,6 +1545,10 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
               pinnedExcerpts={pinnedContextExcerpts}
               onRemovePinnedExcerpt={onRemovePinnedContextExcerpt}
               onClearPinnedExcerpts={onClearPinnedContextExcerpts}
+              chatSessions={chatSessions}
+              activeChatSessionId={activeSessionId}
+              selectedChatSessionIds={pinnedContextChatSessionIds}
+              onChangeSelectedChatSessionIds={setPinnedContextChatSessionIds}
               disabled={loading}
               compact
             />
@@ -1549,8 +1702,8 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleCopyText(`chat-msg:${msg.id}`, msg.content)}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-white/15 hover:bg-white/25 text-white/90 transition-colors"
-                          title="Copy prompt"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium bg-white/15 hover:bg-white/25 text-white/95 transition-colors whitespace-nowrap"
+                          title="Copy full prompt"
                         >
                           {copiedHistoryId === `chat-msg:${msg.id}` ? (
                             <>
@@ -1560,7 +1713,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                           ) : (
                             <>
                               <Copy className="w-3 h-3" />
-                              <span>Copy</span>
+                              <span>Copy Prompt</span>
                             </>
                           )}
                         </button>
@@ -1588,7 +1741,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                               </span>
                               {msg.matchedSources.map((src, idx) => {
                                 const navTargetId =
-                                  src.reason === 'pinned-snippet'
+                                  src.reason === 'pinned-snippet' || src.reason === 'pinned-chat'
                                     ? null
                                     : src.reason === 'pinned-excerpt'
                                       ? src.pageId || null
@@ -1598,7 +1751,9 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                                     ? `Snippet: ${src.title}`
                                     : src.reason === 'pinned-excerpt'
                                       ? `Excerpt: ${src.title}`
-                                      : src.title;
+                                      : src.reason === 'pinned-chat'
+                                        ? `Past Chat: ${src.title}`
+                                        : src.title;
                                 return (
                                   <React.Fragment key={`${src.reason}:${src.id}`}>
                                     {idx > 0 && <span aria-hidden="true"> · </span>}
@@ -1632,10 +1787,29 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                       <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap gap-2">
                         <button
                           type="button"
+                          onClick={() => void handleCopyText(`chat-out:${msg.id}`, msg.content)}
+                          title="Copy AI output"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-[#1a73e8] text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors min-h-[34px] whitespace-nowrap"
+                        >
+                          {copiedHistoryId === `chat-out:${msg.id}` ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy Output</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => handleInsertMessage(msg)}
                           disabled={!currentPage}
                           title="Insert into the current page at your cursor position"
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-[#1a73e8] text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-40 min-h-[34px]"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-[#1a73e8] text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-40 min-h-[34px] whitespace-nowrap"
                         >
                           {insertedId === msg.id ? (
                             <>
@@ -1658,7 +1832,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                           }}
                           disabled={!currentPage}
                           title="Replace the entire current page with this response (saves a revision backup first)"
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-amber-500 text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-40 min-h-[34px]"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-amber-500 text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-40 min-h-[34px] whitespace-nowrap"
                         >
                           {replacedId === msg.id ? (
                             <>
@@ -1676,7 +1850,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => openCreatePageForm(msg)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1a73e8]/10 dark:bg-[#1a73e8]/20 hover:bg-[#1a73e8]/20 text-[#1a73e8] dark:text-blue-400 text-[11px] font-semibold transition-colors min-h-[34px]"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1a73e8]/10 dark:bg-[#1a73e8]/20 hover:bg-[#1a73e8]/20 text-[#1a73e8] dark:text-blue-400 text-[11px] font-semibold transition-colors min-h-[34px] whitespace-nowrap"
                         >
                           <FilePlus2 className="w-3.5 h-3.5" />
                           <span>Create as New Wiki Page</span>

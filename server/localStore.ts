@@ -1046,11 +1046,18 @@ function sanitizeChatMessageForStorage(raw: unknown): ChatMessage | null {
         reason:
           s.reason === 'current-page' ||
           s.reason === 'pinned-context' ||
+          s.reason === 'pinned-snippet' ||
+          s.reason === 'pinned-excerpt' ||
+          s.reason === 'pinned-chat' ||
           s.reason === 'direct-match' ||
           s.reason === 'linked-neighbor' ||
           s.reason === 'ai-requested'
             ? s.reason
             : 'direct-match',
+        pageId:
+          typeof s.pageId === 'string' && s.pageId.trim()
+            ? s.pageId.trim().slice(0, 128)
+            : undefined,
       }));
   }
 

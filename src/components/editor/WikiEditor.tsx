@@ -34,6 +34,8 @@ import {
   BookmarkPlus,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Code,
   Columns3,
@@ -65,6 +67,7 @@ import {
   RotateCcw,
   Rows3,
   Search,
+  Send,
   SlidersHorizontal,
   Sparkles,
   Split,
@@ -249,6 +252,13 @@ const QUICK_AI_CURSOR_PROMPTS = [
   'Create a blue-header comparison table',
   'Write a callout box with a local rumor or secret',
   'Add a bulleted timeline of key events',
+];
+
+const QUICK_AI_FOLLOWUP_PROMPTS = [
+  'Try a different variation',
+  'Make it shorter and punchier',
+  'Add more lore detail',
+  'Make the tone more atmospheric',
 ];
 
 type RibbonMenuKey =
@@ -458,7 +468,13 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const [inlineLoading, setInlineLoading] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [lastFailedInlinePrompt, setLastFailedInlinePrompt] = useState<string | null>(null);
-  const [diffPreview, setDiffPreview] = useState<InlineDiffPreview | null>(null);
+  const [inlineVersions, setInlineVersions] = useState<InlineDiffPreview[]>([]);
+  const [activeInlineVersionIdx, setActiveInlineVersionIdx] = useState(0);
+  const diffPreview = inlineVersions[activeInlineVersionIdx] ?? null;
+  const [inlineFollowUp, setInlineFollowUp] = useState('');
+  const [inlineFollowUpExpanded, setInlineFollowUpExpanded] = useState(false);
+  const [lastFailedFollowUp, setLastFailedFollowUp] = useState<string | null>(null);
+  const [copiedInlineKey, setCopiedInlineKey] = useState<string | null>(null);
   const [inlineModelsRefreshing, setInlineModelsRefreshing] = useState(false);
 
   // Inline Ask AI history browser state
@@ -470,8 +486,27 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const [copiedInlineHistId, setCopiedInlineHistId] = useState<string | null>(null);
   const [inlinePromptExpanded, setInlinePromptExpanded] = useState(false);
   const inlineTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const inlineFollowUpTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [addedContextFeedback, setAddedContextFeedback] = useState(false);
   const addedContextTimerRef = useRef<number | null>(null);
+
+  const handleCopyInlineText = useCallback(async (key: string, text: string) => {
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopiedInlineKey(key);
+    setTimeout(() => {
+      setCopiedInlineKey((curr) => (curr === key ? null : curr));
+    }, 1800);
+  }, []);
+
+  const clearInlinePreview = useCallback(() => {
+    setInlineVersions([]);
+    setActiveInlineVersionIdx(0);
+    setInlineFollowUp('');
+    setInlineFollowUpExpanded(false);
+    setLastFailedFollowUp(null);
+    setCopiedInlineKey(null);
+  }, []);
 
   openMediaDialogRef.current = (kind) => setMediaDialogKind(kind);
 
@@ -507,6 +542,18 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     const nextHeight = Math.min(Math.max(el.scrollHeight, 60), 160);
     el.style.height = `${nextHeight}px`;
   }, [inlineInstruction, inlinePromptExpanded, inlinePromptOpen, diffPreview, inlineHistoryOpen]);
+
+  useEffect(() => {
+    const el = inlineFollowUpTextareaRef.current;
+    if (!el || !inlinePromptOpen || !diffPreview || inlineHistoryOpen) return;
+    if (inlineFollowUpExpanded) {
+      el.style.height = '';
+      return;
+    }
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 44), 140);
+    el.style.height = `${nextHeight}px`;
+  }, [inlineFollowUp, inlineFollowUpExpanded, inlinePromptOpen, diffPreview, inlineHistoryOpen]);
 
   const slashCommands = useMemo<SlashCommandItem[]>(
     () => [
@@ -980,7 +1027,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       setInlinePromptOpen(false);
       setInlinePromptExpanded(false);
       setInlineHistoryOpen(false);
-      setDiffPreview(null);
+      clearInlinePreview();
       setInlineError(null);
       setMediaDialogKind(null);
       setSnippetModalState((prev) => ({ ...prev, open: false }));
@@ -1347,18 +1394,34 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       setInlineInstruction('');
       setInlineError(null);
       setLastFailedInlinePrompt(null);
-      setDiffPreview(null);
+      clearInlinePreview();
     },
-    [editor]
+    [editor, clearInlinePreview]
   );
   openInlineAskRef.current = openInlineAskGemini;
 
-  const runInlineGemini = async (customPrompt?: string) => {
-    const promptToRun = (customPrompt ?? inlineInstruction).trim();
+  const runInlineGemini = async (
+    customPrompt?: string,
+    options?: { isFollowUp?: boolean }
+  ) => {
+    const isFollowUp = Boolean(options?.isFollowUp && inlineVersions.length > 0);
+    const promptToRun = (customPrompt ?? (isFollowUp ? inlineFollowUp : inlineInstruction)).trim();
     if (!promptToRun || !inlineSelectionRange) return;
+    const baseVersions = isFollowUp ? inlineVersions.slice(0, activeInlineVersionIdx + 1) : [];
+    const followUpHistory = isFollowUp
+      ? baseVersions.map((v) => ({
+          instruction: v.instruction,
+          responseMarkdown: v.rewrittenMarkdown,
+        }))
+      : undefined;
+
     setInlineLoading(true);
     setInlineError(null);
-    setLastFailedInlinePrompt(null);
+    if (isFollowUp) {
+      setLastFailedFollowUp(null);
+    } else {
+      setLastFailedInlinePrompt(null);
+    }
     try {
       const result = await requestAiInlineRewrite({
         selectedText: inlineSelectionRange.text,
@@ -1369,6 +1432,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         contextPageIds: pinnedContextPageIds,
         contextSnippetIds: pinnedContextSnippetIds,
         contextExcerpts: pinnedContextExcerpts,
+        followUpHistory,
         model: effectiveAiModel,
       });
       if (result.tokenUsageSummary) {
@@ -1380,7 +1444,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         const recorded = result.historyEntry;
         setInlineHistoryEntries((prev) => [recorded, ...prev.filter((e) => e.id !== recorded.id)]);
       }
-      setDiffPreview({
+      const nextPreview: InlineDiffPreview = {
         originalText: inlineSelectionRange.text,
         rewrittenMarkdown: result.rewrittenMarkdown,
         rewrittenHtml,
@@ -1389,10 +1453,29 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         to: inlineSelectionRange.to,
         matchedSources: result.matchedSources,
         tokenUsage: result.tokenUsage,
-      });
+      };
+      if (isFollowUp) {
+        const nextVersions = [...baseVersions, nextPreview];
+        setInlineVersions(nextVersions);
+        setActiveInlineVersionIdx(nextVersions.length - 1);
+        setInlineFollowUp('');
+        setInlineFollowUpExpanded(false);
+        setLastFailedFollowUp(null);
+      } else {
+        setInlineVersions([nextPreview]);
+        setActiveInlineVersionIdx(0);
+        setInlineFollowUp('');
+        setInlineFollowUpExpanded(false);
+        setLastFailedFollowUp(null);
+      }
+      setCopiedInlineKey(null);
     } catch (err) {
       setInlineError(err instanceof Error ? err.message : 'Failed to reach AI provider.');
-      setLastFailedInlinePrompt(promptToRun);
+      if (isFollowUp) {
+        setLastFailedFollowUp(promptToRun);
+      } else {
+        setLastFailedInlinePrompt(promptToRun);
+      }
     } finally {
       setInlineLoading(false);
     }
@@ -1410,7 +1493,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       .deleteRange({ from, to })
       .insertContentAt(from, diffPreview.rewrittenHtml)
       .run();
-    setDiffPreview(null);
+    clearInlinePreview();
     setInlinePromptOpen(false);
     setSelectionBarPos(null);
   };
@@ -1424,7 +1507,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       : (lastCursorPosRef.current?.to ?? diffPreview.to);
     const pos = Math.max(0, Math.min(rawPos, docSize));
     editor.chain().focus().setTextSelection(pos).insertContent(diffPreview.rewrittenHtml).run();
-    setDiffPreview(null);
+    clearInlinePreview();
     setInlinePromptOpen(false);
     setSelectionBarPos(null);
   };
@@ -1440,7 +1523,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       .setTextSelection(pos)
       .insertContent(`<p></p>${diffPreview.rewrittenHtml}`)
       .run();
-    setDiffPreview(null);
+    clearInlinePreview();
     setInlinePromptOpen(false);
     setSelectionBarPos(null);
   };
@@ -2908,7 +2991,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         {inlinePromptOpen && inlineSelectionRange && (
           <div
             className={`relative rounded-xl border border-[var(--cx-accent)]/45 cx-surface p-4 shadow-md overflow-y-auto ${
-              inlinePromptExpanded ? 'max-h-[82vh]' : 'max-h-[65vh]'
+              inlinePromptExpanded || inlineFollowUpExpanded ? 'max-h-[82vh]' : 'max-h-[70vh]'
             }`}
           >
             <button
@@ -2917,7 +3000,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                 setInlinePromptOpen(false);
                 setInlinePromptExpanded(false);
                 setInlineHistoryOpen(false);
-                setDiffPreview(null);
+                clearInlinePreview();
                 setInlineError(null);
                 setLastFailedInlinePrompt(null);
               }}
@@ -3279,7 +3362,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                                   type="button"
                                   onClick={() => {
                                     setInlineInstruction(entry.instruction);
-                                    setDiffPreview(null);
+                                    clearInlinePreview();
                                     setInlineHistoryOpen(false);
                                   }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border cx-border cx-surface cx-muted hover:text-[var(--cx-heading)] transition-colors whitespace-nowrap shrink-0"
@@ -3299,8 +3382,30 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             ) : !diffPreview ? (
               <>
                 {inlineSelectionRange.mode === 'selection' ? (
-                  <div className="text-xs cx-muted mb-2 line-clamp-2 italic">
-                    Selected: “{inlineSelectionRange.text}”
+                  <div className="flex items-start justify-between gap-2 mb-2">
+                    <div className="text-xs cx-muted line-clamp-2 italic flex-1 min-w-0">
+                      Selected: “{inlineSelectionRange.text}”
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyInlineText('draft-selection', inlineSelectionRange.text)
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border cx-border cx-canvas cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0"
+                      title="Copy original selection"
+                    >
+                      {copiedInlineKey === 'draft-selection' ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-500" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy Selection</span>
+                        </>
+                      )}
+                    </button>
                   </div>
                 ) : (
                   <div className="text-xs cx-muted mb-2">
@@ -3444,6 +3549,41 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             ) : (
               /* Diff / Output Preview with Apply Controls */
               <div className="space-y-3">
+                {/* Prompt Used Banner with Copy Prompt */}
+                <div className="rounded-lg border cx-border cx-canvas p-2.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold cx-muted">
+                      Prompt Used
+                      {inlineVersions.length > 1
+                        ? ` (v${activeInlineVersionIdx + 1}/${inlineVersions.length})`
+                        : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyInlineText('preview-prompt', diffPreview.instruction)
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0"
+                      title="Copy full prompt"
+                    >
+                      {copiedInlineKey === 'preview-prompt' ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-500" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy Prompt</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="text-xs cx-heading whitespace-pre-wrap leading-relaxed max-h-24 overflow-y-auto">
+                    {diffPreview.instruction}
+                  </div>
+                </div>
+
                 <div
                   className={
                     inlineSelectionRange.mode === 'selection'
@@ -3453,8 +3593,33 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                 >
                   {inlineSelectionRange.mode === 'selection' && (
                     <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/20 p-3">
-                      <div className="text-xs font-semibold text-red-700 dark:text-red-400 mb-1.5">
-                        Original Selection
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                        <div className="text-xs font-semibold text-red-700 dark:text-red-400">
+                          Original Selection
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyInlineText(
+                              'preview-selection',
+                              diffPreview.originalText
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border border-red-300/70 dark:border-red-800/70 bg-white/80 dark:bg-[#0d1117]/70 text-red-800 dark:text-red-300 hover:bg-red-100/70 dark:hover:bg-red-900/40 transition-colors whitespace-nowrap shrink-0"
+                          title="Copy original selection"
+                        >
+                          {copiedInlineKey === 'preview-selection' ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-500" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Copy Selection</span>
+                            </>
+                          )}
+                        </button>
                       </div>
                       <div className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
                         {diffPreview.originalText}
@@ -3462,8 +3627,72 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                     </div>
                   )}
                   <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-3">
-                    <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-1.5">
-                      Proposed AI Output
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                        Proposed AI Output
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {inlineVersions.length > 1 && (
+                          <div className="inline-flex items-center gap-0.5 rounded-md border border-emerald-300/70 dark:border-emerald-800/70 bg-white/80 dark:bg-[#0d1117]/70 px-1 py-0.5">
+                            <button
+                              type="button"
+                              disabled={activeInlineVersionIdx <= 0 || inlineLoading}
+                              onClick={() => {
+                                setActiveInlineVersionIdx((idx) => Math.max(0, idx - 1));
+                                setCopiedInlineKey(null);
+                              }}
+                              className="p-0.5 rounded text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 disabled:opacity-35"
+                              title="Previous response"
+                              aria-label="Previous response"
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="px-1 text-[11px] font-mono tabular-nums text-emerald-800 dark:text-emerald-300">
+                              v{activeInlineVersionIdx + 1}/{inlineVersions.length}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={
+                                activeInlineVersionIdx >= inlineVersions.length - 1 || inlineLoading
+                              }
+                              onClick={() => {
+                                setActiveInlineVersionIdx((idx) =>
+                                  Math.min(inlineVersions.length - 1, idx + 1)
+                                );
+                                setCopiedInlineKey(null);
+                              }}
+                              className="p-0.5 rounded text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 disabled:opacity-35"
+                              title="Next response"
+                              aria-label="Next response"
+                            >
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyInlineText(
+                              'preview-output',
+                              diffPreview.rewrittenMarkdown
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border border-emerald-300/70 dark:border-emerald-800/70 bg-white/80 dark:bg-[#0d1117]/70 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 transition-colors whitespace-nowrap"
+                          title="Copy AI output"
+                        >
+                          {copiedInlineKey === 'preview-output' ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Copy Output</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </div>
                     <div
                       className="codexia-ai-prose text-xs leading-relaxed max-h-56 overflow-y-auto"
@@ -3499,19 +3728,144 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                   </div>
                 )}
 
+                {/* Follow-up / Refinement Bar */}
+                <div className="pt-2.5 border-t cx-border space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium cx-heading">
+                      Follow up, refine, or request a variation
+                    </span>
+                    <span className="text-[11px] cx-muted">
+                      Builds on {inlineVersions.length > 1 ? `v${activeInlineVersionIdx + 1}` : 'this response'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-stretch gap-2">
+                    <textarea
+                      ref={inlineFollowUpTextareaRef}
+                      rows={1}
+                      value={inlineFollowUp}
+                      onChange={(e) => setInlineFollowUp(e.target.value)}
+                      disabled={inlineLoading}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey && !inlineLoading) {
+                          e.preventDefault();
+                          void runInlineGemini(undefined, { isFollowUp: true });
+                        } else if (e.key === 'Escape' && inlineFollowUpExpanded) {
+                          e.preventDefault();
+                          setInlineFollowUpExpanded(false);
+                        }
+                      }}
+                      placeholder="Ask a follow-up question, request a different variation, or refine tone/details…"
+                      className={`flex-1 w-full px-3 py-2 text-xs sm:text-sm rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)] leading-relaxed overflow-y-auto disabled:opacity-60 ${
+                        inlineFollowUpExpanded
+                          ? 'min-h-[160px] h-[28vh] max-h-[380px] resize-y'
+                          : 'min-h-[44px] max-h-[140px] resize-y'
+                      }`}
+                    />
+                    <div className="flex sm:flex-col items-center sm:items-stretch justify-between gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInlineFollowUpExpanded((prev) => !prev);
+                          requestAnimationFrame(() => inlineFollowUpTextareaRef.current?.focus());
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border cx-border cx-canvas cx-muted hover:text-[var(--cx-heading)] hover:border-[var(--cx-accent)] transition-colors min-h-[36px] whitespace-nowrap"
+                        title={inlineFollowUpExpanded ? 'Collapse follow-up box' : 'Expand follow-up box'}
+                        aria-label={
+                          inlineFollowUpExpanded ? 'Collapse follow-up box' : 'Expand follow-up box'
+                        }
+                      >
+                        {inlineFollowUpExpanded ? (
+                          <>
+                            <Minimize2 className="w-3.5 h-3.5" />
+                            <span>Collapse</span>
+                          </>
+                        ) : (
+                          <>
+                            <Maximize2 className="w-3.5 h-3.5" />
+                            <span>Expand</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={inlineLoading || !inlineFollowUp.trim()}
+                        onClick={() => void runInlineGemini(undefined, { isFollowUp: true })}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-[var(--cx-accent)] text-[var(--cx-accent)] hover:bg-[var(--cx-accent)] hover:text-white disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 min-h-[38px] flex-1 sm:flex-initial"
+                      >
+                        {inlineLoading ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Refining…</span>
+                          </>
+                        ) : (
+                          <>
+                            <Send className="w-3.5 h-3.5" />
+                            <span>Follow Up</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_AI_FOLLOWUP_PROMPTS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={inlineLoading}
+                        onClick={() => {
+                          void runInlineGemini(preset, { isFollowUp: true });
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-medium rounded-md border cx-border cx-canvas cx-muted hover:border-[var(--cx-accent)] hover:text-[var(--cx-link)] disabled:opacity-50 transition-colors"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+
+                  {inlineError && (
+                    <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+                      <span className="leading-relaxed flex-1 min-w-[180px]">{inlineError}</span>
+                      {(inlineFollowUp.trim() || lastFailedFollowUp) && (
+                        <button
+                          type="button"
+                          disabled={inlineLoading}
+                          onClick={() =>
+                            void runInlineGemini(
+                              inlineFollowUp.trim() || lastFailedFollowUp || undefined,
+                              { isFollowUp: true }
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[28px]"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Retry</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setDiffPreview(null)}
+                    disabled={inlineLoading}
+                    onClick={() => {
+                      clearInlinePreview();
+                      setInlineError(null);
+                    }}
                     className="px-3.5 py-2 text-xs font-medium cx-muted hover:bg-black/5 dark:hover:bg-white/10 rounded-lg transition-colors min-h-[38px]"
+                    title="Clear this draft and start over with a fresh prompt"
                   >
-                    Try Another Prompt
+                    Start Over
                   </button>
                   {inlineSelectionRange.mode === 'cursor' ? (
                     <button
                       type="button"
+                      disabled={inlineLoading}
                       onClick={applyDiffInsertAtCursor}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold cx-accent-btn rounded-lg transition-opacity min-h-[38px]"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold cx-accent-btn disabled:opacity-50 rounded-lg transition-opacity min-h-[38px]"
                     >
                       <Check className="w-3.5 h-3.5" />
                       <span>Insert at Cursor</span>
@@ -3520,23 +3874,26 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                     <>
                       <button
                         type="button"
+                        disabled={inlineLoading}
                         onClick={applyDiffInsertAtCursor}
-                        className="px-3.5 py-2 text-xs font-medium border cx-border cx-canvas hover:opacity-90 rounded-lg transition-colors min-h-[38px]"
+                        className="px-3.5 py-2 text-xs font-medium border cx-border cx-canvas hover:opacity-90 disabled:opacity-50 rounded-lg transition-colors min-h-[38px]"
                         title="Insert output at your current cursor position without replacing the highlighted text"
                       >
                         Insert at Cursor
                       </button>
                       <button
                         type="button"
+                        disabled={inlineLoading}
                         onClick={applyDiffInsertBelow}
-                        className="px-3.5 py-2 text-xs font-medium border cx-border cx-canvas hover:opacity-90 rounded-lg transition-colors min-h-[38px]"
+                        className="px-3.5 py-2 text-xs font-medium border cx-border cx-canvas hover:opacity-90 disabled:opacity-50 rounded-lg transition-colors min-h-[38px]"
                       >
                         Insert Below
                       </button>
                       <button
                         type="button"
+                        disabled={inlineLoading}
                         onClick={applyDiffReplace}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold cx-accent-btn rounded-lg transition-opacity min-h-[38px]"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold cx-accent-btn disabled:opacity-50 rounded-lg transition-opacity min-h-[38px]"
                       >
                         <Check className="w-3.5 h-3.5" />
                         <span>Replace Selection</span>
