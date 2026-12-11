@@ -1617,18 +1617,29 @@ export async function startCodexiaServer(
     return getStatus();
   };
 
+  const broadcastThemesUpdated = () => {
+    collabServer.broadcastWorkspaceEvent({
+      type: 'themes:updated',
+      defaultTheme: getServerDefaultTheme(),
+      customThemes: getServerCustomThemes(),
+    });
+  };
+
   const updateDefaultThemeHandle = (theme: string) => {
     setServerDefaultTheme(theme);
+    broadcastThemesUpdated();
     return getStatus();
   };
 
   const saveCustomThemeHandle = (themeInput: unknown) => {
     const theme = saveServerCustomTheme(themeInput);
+    broadcastThemesUpdated();
     return { theme, status: getStatus() };
   };
 
   const deleteCustomThemeHandle = (themeId: string) => {
     deleteServerCustomTheme(themeId);
+    broadcastThemesUpdated();
     return getStatus();
   };
 

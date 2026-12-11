@@ -1,14 +1,23 @@
 import {
+  DEFAULT_FONT_SCALE,
+  DEFAULT_UI_SCALE,
   isBuiltInThemeId,
   isHexColorDark,
+  MAX_FONT_SCALE,
+  MAX_UI_SCALE,
+  MIN_FONT_SCALE,
+  MIN_UI_SCALE,
+  UI_FONT_FAMILY_OPTIONS,
   WIKI_THEMES,
   type CustomThemeColors,
   type CustomThemeDefinition,
+  type ThemeDisplaySettings,
   type ThemeId,
 } from '../types/wiki';
 
 const HEX_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const CUSTOM_ID_PATTERN = /^[a-zA-Z0-9_-]{2,64}$/;
+const UNSAFE_CSS_VALUE_PATTERN = /[;{}<>\\]/;
 
 export const CUSTOM_CSS_VAR_NAMES = [
   '--cx-bg',
@@ -32,6 +41,91 @@ export const CUSTOM_CSS_VAR_NAMES = [
   '--cx-table-border',
   '--cx-table-stripe',
 ] as const;
+
+export function sanitizeUiFontFamily(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().slice(0, 140);
+  if (!trimmed || UNSAFE_CSS_VALUE_PATTERN.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function sanitizeScaleNumber(
+  raw: unknown,
+  min: number,
+  max: number,
+  fallbackDefault: number,
+  omitDefault = true
+): number | undefined {
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
+  if (!Number.isFinite(num)) return undefined;
+  // Support both decimal multipliers (e.g. 1.1) and percentage values (e.g. 110)
+  const normalized = num > 10 ? num / 100 : num;
+  const clamped = Math.round(Math.max(min, Math.min(max, normalized)) * 100) / 100;
+  if (omitDefault && Math.abs(clamped - fallbackDefault) < 0.005) return undefined;
+  return clamped;
+}
+
+export function sanitizeFontScale(raw: unknown, omitDefault = true): number | undefined {
+  return sanitizeScaleNumber(raw, MIN_FONT_SCALE, MAX_FONT_SCALE, DEFAULT_FONT_SCALE, omitDefault);
+}
+
+export function sanitizeUiScale(raw: unknown, omitDefault = true): number | undefined {
+  return sanitizeScaleNumber(raw, MIN_UI_SCALE, MAX_UI_SCALE, DEFAULT_UI_SCALE, omitDefault);
+}
+
+export function sanitizeThemeDisplaySettings(raw: unknown): ThemeDisplaySettings {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const uiFontFamily = sanitizeUiFontFamily(obj.uiFontFamily);
+  const fontScale = sanitizeFontScale(obj.fontScale, true);
+  const uiScale = sanitizeUiScale(obj.uiScale, true);
+  const result: ThemeDisplaySettings = {};
+  if (uiFontFamily) result.uiFontFamily = uiFontFamily;
+  if (fontScale !== undefined) result.fontScale = fontScale;
+  if (uiScale !== undefined) result.uiScale = uiScale;
+  return result;
+}
+
+export function sanitizeThemeDisplayOverrides(raw: unknown): ThemeDisplaySettings {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const result: ThemeDisplaySettings = {};
+  if (typeof obj.uiFontFamily === 'string') {
+    const trimmed = obj.uiFontFamily.trim();
+    if (trimmed === '') {
+      result.uiFontFamily = '';
+    } else {
+      const cleanFont = sanitizeUiFontFamily(trimmed);
+      if (cleanFont) result.uiFontFamily = cleanFont;
+    }
+  }
+  const fontScale = sanitizeFontScale(obj.fontScale, false);
+  if (fontScale !== undefined) result.fontScale = fontScale;
+  const uiScale = sanitizeUiScale(obj.uiScale, false);
+  if (uiScale !== undefined) result.uiScale = uiScale;
+  return result;
+}
+
+export function getUiFontShortLabel(fontFamily?: string): string {
+  const clean = sanitizeUiFontFamily(fontFamily);
+  if (!clean) return 'Default';
+  const match = UI_FONT_FAMILY_OPTIONS.find((opt) => opt.value === clean);
+  if (match) return match.shortLabel;
+  const primary = clean.split(',')[0]?.replace(/["']/g, '').trim();
+  return primary || 'Custom';
+}
+
+export function formatThemeTypographySummary(settings?: ThemeDisplaySettings | null): string {
+  if (!settings) return '';
+  const parts: string[] = [];
+  const font = sanitizeUiFontFamily(settings.uiFontFamily);
+  if (font) parts.push(getUiFontShortLabel(font));
+  const fontScale = sanitizeFontScale(settings.fontScale);
+  if (fontScale !== undefined) parts.push(`Font ${Math.round(fontScale * 100)}%`);
+  const uiScale = sanitizeUiScale(settings.uiScale);
+  if (uiScale !== undefined) parts.push(`UI ${Math.round(uiScale * 100)}%`);
+  return parts.join(' · ');
+}
 
 export function normalizeHex(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
@@ -110,12 +204,15 @@ export function sanitizeCustomTheme(
         ? 'Shared custom theme from Server Control Panel'
         : 'Personal custom theme saved in this browser';
 
+  const displaySettings = sanitizeThemeDisplaySettings(obj);
+
   return {
     id,
     label,
     description,
     scope,
     colors,
+    ...displaySettings,
   };
 }
 
@@ -188,9 +285,30 @@ export function resolveActiveTheme(
   return { resolvedId: 'dark', customTheme: null, isDark: true };
 }
 
+export function resolveEffectiveThemeDisplay(
+  customTheme: CustomThemeDefinition | null,
+  overrides?: ThemeDisplaySettings | null
+): { uiFontFamily: string; fontScale: number; uiScale: number } {
+  const cleanOverrides = sanitizeThemeDisplayOverrides(overrides);
+  const uiFontFamily =
+    cleanOverrides.uiFontFamily !== undefined
+      ? cleanOverrides.uiFontFamily
+      : (sanitizeUiFontFamily(customTheme?.uiFontFamily) ?? '');
+  const fontScale =
+    cleanOverrides.fontScale !== undefined
+      ? cleanOverrides.fontScale
+      : (sanitizeFontScale(customTheme?.fontScale) ?? DEFAULT_FONT_SCALE);
+  const uiScale =
+    cleanOverrides.uiScale !== undefined
+      ? cleanOverrides.uiScale
+      : (sanitizeUiScale(customTheme?.uiScale) ?? DEFAULT_UI_SCALE);
+  return { uiFontFamily, fontScale, uiScale };
+}
+
 export function applyThemeToDocument(
   themeId: ThemeId,
-  customThemes: CustomThemeDefinition[]
+  customThemes: CustomThemeDefinition[],
+  displayOverrides?: ThemeDisplaySettings | null
 ): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -212,6 +330,16 @@ export function applyThemeToDocument(
     root.setAttribute('data-theme', resolvedId);
     root.removeAttribute('data-custom-theme-id');
   }
+
+  // Apply independent UI font family, font scaling, and UI scaling
+  const effectiveDisplay = resolveEffectiveThemeDisplay(customTheme, displayOverrides);
+  if (effectiveDisplay.uiFontFamily) {
+    root.style.setProperty('--cx-ui-font', effectiveDisplay.uiFontFamily);
+  } else {
+    root.style.removeProperty('--cx-ui-font');
+  }
+  root.style.setProperty('--cx-font-scale', String(effectiveDisplay.fontScale));
+  root.style.setProperty('--cx-ui-scale', String(effectiveDisplay.uiScale));
 
   if (isDark) {
     root.classList.add('dark');

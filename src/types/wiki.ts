@@ -28,6 +28,71 @@ export const UI_DENSITY_OPTIONS: UiDensityOption[] = [
   },
 ];
 
+export interface UiFontFamilyOption {
+  value: string;
+  label: string;
+  shortLabel: string;
+}
+
+export const UI_FONT_FAMILY_OPTIONS: UiFontFamilyOption[] = [
+  {
+    value: '',
+    label: 'Default (Plus Jakarta Sans)',
+    shortLabel: 'Default',
+  },
+  {
+    value: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+    label: 'System Sans',
+    shortLabel: 'System Sans',
+  },
+  {
+    value: '"Fraunces", Georgia, Cambria, serif',
+    label: 'Fraunces (Editorial Serif)',
+    shortLabel: 'Fraunces',
+  },
+  {
+    value: 'Georgia, "Times New Roman", Times, serif',
+    label: 'Georgia (Classic Serif)',
+    shortLabel: 'Georgia',
+  },
+  {
+    value: '"Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif',
+    label: 'Palatino (Archival Serif)',
+    shortLabel: 'Palatino',
+  },
+  {
+    value: 'Verdana, Geneva, Tahoma, sans-serif',
+    label: 'Verdana (Wide Legibility)',
+    shortLabel: 'Verdana',
+  },
+  {
+    value: '"Trebuchet MS", "Gill Sans", "Segoe UI", sans-serif',
+    label: 'Trebuchet (Humanist Sans)',
+    shortLabel: 'Trebuchet',
+  },
+  {
+    value: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
+    label: 'JetBrains Mono (Monospace)',
+    shortLabel: 'JetBrains Mono',
+  },
+];
+
+export const DEFAULT_FONT_SCALE = 1;
+export const MIN_FONT_SCALE = 0.85;
+export const MAX_FONT_SCALE = 1.3;
+export const FONT_SCALE_STEP = 0.05;
+
+export const DEFAULT_UI_SCALE = 1;
+export const MIN_UI_SCALE = 0.8;
+export const MAX_UI_SCALE = 1.25;
+export const UI_SCALE_STEP = 0.05;
+
+export interface ThemeDisplaySettings {
+  uiFontFamily?: string;
+  fontScale?: number;
+  uiScale?: number;
+}
+
 export interface CustomThemeColors {
   bg: string;
   sidebar: string;
@@ -36,7 +101,7 @@ export interface CustomThemeColors {
   accent: string;
 }
 
-export interface CustomThemeDefinition {
+export interface CustomThemeDefinition extends ThemeDisplaySettings {
   id: string;
   label: string;
   description?: string;

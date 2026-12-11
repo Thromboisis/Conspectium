@@ -72,6 +72,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   applyThemeToDocument,
   sanitizeCustomTheme,
+  sanitizeThemeDisplayOverrides,
 } from './lib/themeUtils';
 import {
   BUILT_IN_STYLE_SETS,
@@ -92,6 +93,7 @@ import {
   type PageKind,
   type PageRevision,
   type PageStyleSet,
+  type ThemeDisplaySettings,
   type ThemeId,
   type UiDensity,
   type WikiPage,
@@ -112,6 +114,7 @@ const EMPTY_TOKEN_USAGE_SUMMARY: AiTokenUsageSummary = {
 };
 
 const THEME_STORAGE_KEY = 'codexia_theme_v2';
+const THEME_DISPLAY_OVERRIDES_KEY = 'codexia_theme_display_overrides_v1';
 const UI_DENSITY_STORAGE_KEY = 'codexia_ui_density_v1';
 const LOCAL_CUSTOM_THEMES_KEY = 'codexia_custom_themes_v1';
 const SAVED_COLORS_STORAGE_KEY = 'conspectium-saved-colors-v1';
@@ -195,6 +198,16 @@ function getCachedLocalCustomThemes(): CustomThemeDefinition[] {
     return valid;
   } catch {
     return [];
+  }
+}
+
+function getCachedThemeDisplayOverrides(): ThemeDisplaySettings {
+  try {
+    const raw = localStorage.getItem(THEME_DISPLAY_OVERRIDES_KEY);
+    if (!raw) return {};
+    return sanitizeThemeDisplayOverrides(JSON.parse(raw));
+  } catch {
+    return {};
   }
 }
 
@@ -435,6 +448,9 @@ export default function App() {
   );
   const [savedColors, setSavedColors] = useState<string[]>(getCachedSavedColors);
   const [userTheme, setUserTheme] = useState<ThemeId | null>(getCachedUserTheme);
+  const [themeDisplayOverrides, setThemeDisplayOverrides] = useState<ThemeDisplaySettings>(
+    getCachedThemeDisplayOverrides
+  );
   const [density, setDensity] = useState<UiDensity>(getCachedUiDensity);
 
   const allCustomThemes = useMemo(
@@ -775,10 +791,10 @@ export default function App() {
     [clampRightWidth, sidebarDesktopOpen, leftSidebarWidth]
   );
 
-  // Sync built-in or custom theme CSS vars and Tailwind v4 `.dark` class on <html>
+  // Sync built-in or custom theme CSS vars, font/scaling, and Tailwind v4 `.dark` class on <html>
   useEffect(() => {
-    applyThemeToDocument(theme, allCustomThemes);
-  }, [theme, allCustomThemes]);
+    applyThemeToDocument(theme, allCustomThemes, themeDisplayOverrides);
+  }, [theme, allCustomThemes, themeDisplayOverrides]);
 
   // Sync UI density attribute on <html>
   useEffect(() => {
@@ -789,6 +805,29 @@ export default function App() {
     setDensity(nextDensity);
     try {
       localStorage.setItem(UI_DENSITY_STORAGE_KEY, nextDensity);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleUpdateThemeDisplayOverrides = useCallback((nextRaw: ThemeDisplaySettings) => {
+    const clean = sanitizeThemeDisplayOverrides(nextRaw);
+    setThemeDisplayOverrides(clean);
+    try {
+      if (Object.keys(clean).length === 0) {
+        localStorage.removeItem(THEME_DISPLAY_OVERRIDES_KEY);
+      } else {
+        localStorage.setItem(THEME_DISPLAY_OVERRIDES_KEY, JSON.stringify(clean));
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleResetThemeDisplayOverrides = useCallback(() => {
+    setThemeDisplayOverrides({});
+    try {
+      localStorage.removeItem(THEME_DISPLAY_OVERRIDES_KEY);
     } catch {
       // ignore
     }
@@ -813,7 +852,14 @@ export default function App() {
   }, []);
 
   const handleSaveLocalCustomTheme = useCallback(
-    (draft: { id?: string; label: string; colors: CustomThemeColors }) => {
+    (draft: {
+      id?: string;
+      label: string;
+      colors: CustomThemeColors;
+      uiFontFamily?: string;
+      fontScale?: number;
+      uiScale?: number;
+    }) => {
       const clean = sanitizeCustomTheme(draft, 'local');
       if (!clean) return;
       setLocalCustomThemes((prev) => {
@@ -827,9 +873,11 @@ export default function App() {
         }
         return next;
       });
+      // Reset browser overrides so the newly saved theme's font/scaling apply immediately
+      handleResetThemeDisplayOverrides();
       handleSelectTheme(clean.id);
     },
-    [handleSelectTheme]
+    [handleResetThemeDisplayOverrides, handleSelectTheme]
   );
 
   const handleDeleteLocalCustomTheme = useCallback(
@@ -1361,6 +1409,19 @@ export default function App() {
 
       if (event.type === 'token-usage:updated' && event.summary) {
         setTokenUsageSummary(event.summary);
+        return;
+      }
+
+      if (event.type === 'themes:updated') {
+        if (typeof event.defaultTheme === 'string' && event.defaultTheme.trim()) {
+          setServerDefaultTheme(event.defaultTheme.trim());
+        }
+        if (Array.isArray(event.customThemes)) {
+          const cleanThemes = event.customThemes
+            .map((entry) => sanitizeCustomTheme(entry, 'server'))
+            .filter((entry): entry is CustomThemeDefinition => entry !== null);
+          setServerCustomThemes(cleanThemes);
+        }
         return;
       }
 
@@ -2541,6 +2602,9 @@ export default function App() {
         hasCustomTheme={effectiveUserTheme !== null}
         serverCustomThemes={serverCustomThemes}
         localCustomThemes={localCustomThemes}
+        themeDisplayOverrides={themeDisplayOverrides}
+        onUpdateThemeDisplayOverrides={handleUpdateThemeDisplayOverrides}
+        onResetThemeDisplayOverrides={handleResetThemeDisplayOverrides}
         onSelectTheme={handleSelectTheme}
         onResetThemeToDefault={handleResetThemeToDefault}
         onSaveLocalCustomTheme={handleSaveLocalCustomTheme}

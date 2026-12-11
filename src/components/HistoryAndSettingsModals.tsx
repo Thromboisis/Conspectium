@@ -20,14 +20,29 @@ import {
   formatRelativeTime,
   sanitizeWikiHtml,
 } from '../lib/wikiUtils';
-import { getThemeLabel } from '../lib/themeUtils';
 import {
+  formatThemeTypographySummary,
+  getThemeLabel,
+  resolveActiveTheme,
+  resolveEffectiveThemeDisplay,
+} from '../lib/themeUtils';
+import {
+  DEFAULT_FONT_SCALE,
+  DEFAULT_UI_SCALE,
+  FONT_SCALE_STEP,
   isHexColorDark,
+  MAX_FONT_SCALE,
+  MAX_UI_SCALE,
+  MIN_FONT_SCALE,
+  MIN_UI_SCALE,
   UI_DENSITY_OPTIONS,
+  UI_FONT_FAMILY_OPTIONS,
+  UI_SCALE_STEP,
   WIKI_THEMES,
   type CustomThemeColors,
   type CustomThemeDefinition,
   type PageRevision,
+  type ThemeDisplaySettings,
   type ThemeId,
   type UiDensity,
   type WikiPage,
@@ -297,12 +312,18 @@ interface SettingsModalProps {
   hasCustomTheme: boolean;
   serverCustomThemes: CustomThemeDefinition[];
   localCustomThemes: CustomThemeDefinition[];
+  themeDisplayOverrides: ThemeDisplaySettings;
+  onUpdateThemeDisplayOverrides: (next: ThemeDisplaySettings) => void;
+  onResetThemeDisplayOverrides: () => void;
   onSelectTheme: (theme: ThemeId) => void;
   onResetThemeToDefault: () => void;
   onSaveLocalCustomTheme: (draft: {
     id?: string;
     label: string;
     colors: CustomThemeColors;
+    uiFontFamily?: string;
+    fontScale?: number;
+    uiScale?: number;
   }) => void;
   onDeleteLocalCustomTheme: (themeId: string) => void;
   savedColors?: string[];
@@ -395,6 +416,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   hasCustomTheme,
   serverCustomThemes,
   localCustomThemes,
+  themeDisplayOverrides,
+  onUpdateThemeDisplayOverrides,
+  onResetThemeDisplayOverrides,
   onSelectTheme,
   onResetThemeToDefault,
   onSaveLocalCustomTheme,
@@ -410,6 +434,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [builderColors, setBuilderColors] = useState<CustomThemeColors>(
     CUSTOM_THEME_STARTERS[0].colors
   );
+  const [builderFontFamily, setBuilderFontFamily] = useState('');
+  const [builderFontScale, setBuilderFontScale] = useState(DEFAULT_FONT_SCALE);
+  const [builderUiScale, setBuilderUiScale] = useState(DEFAULT_UI_SCALE);
   const [activeBuilderTarget, setActiveBuilderTarget] =
     useState<keyof CustomThemeColors>('accent');
   const [builderError, setBuilderError] = useState<string | null>(null);
@@ -457,11 +484,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const allCustomThemes = [...serverCustomThemes, ...localCustomThemes];
   const defaultThemeLabel = getThemeLabel(serverDefaultTheme, allCustomThemes);
+  const activeThemeLabel = getThemeLabel(theme, allCustomThemes);
+  const { customTheme: activeCustomTheme } = resolveActiveTheme(theme, allCustomThemes);
+  const effectiveDisplay = resolveEffectiveThemeDisplay(activeCustomTheme, themeDisplayOverrides);
+  const hasDisplayOverrides =
+    themeDisplayOverrides.uiFontFamily !== undefined ||
+    themeDisplayOverrides.fontScale !== undefined ||
+    themeDisplayOverrides.uiScale !== undefined;
+
+  const activeFontInPresets = UI_FONT_FAMILY_OPTIONS.some(
+    (opt) => opt.value === effectiveDisplay.uiFontFamily
+  );
+  const builderFontInPresets = UI_FONT_FAMILY_OPTIONS.some(
+    (opt) => opt.value === builderFontFamily
+  );
 
   const openBuilderForNew = () => {
     setEditingLocalId(undefined);
     setBuilderName('');
     setBuilderColors({ ...CUSTOM_THEME_STARTERS[0].colors });
+    setBuilderFontFamily('');
+    setBuilderFontScale(DEFAULT_FONT_SCALE);
+    setBuilderUiScale(DEFAULT_UI_SCALE);
     setBuilderError(null);
     setBuilderOpen(true);
   };
@@ -470,6 +514,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setEditingLocalId(ct.id);
     setBuilderName(ct.label);
     setBuilderColors({ ...ct.colors });
+    setBuilderFontFamily(ct.uiFontFamily || '');
+    setBuilderFontScale(ct.fontScale ?? DEFAULT_FONT_SCALE);
+    setBuilderUiScale(ct.uiScale ?? DEFAULT_UI_SCALE);
     setBuilderError(null);
     setBuilderOpen(true);
   };
@@ -485,6 +532,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       id: editingLocalId,
       label: cleaned,
       colors: builderColors,
+      uiFontFamily: builderFontFamily || undefined,
+      fontScale: builderFontScale,
+      uiScale: builderUiScale,
     });
     setBuilderOpen(false);
     setEditingLocalId(undefined);
@@ -652,6 +702,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {serverCustomThemes.map((ct) => {
                     const isSelected = theme === ct.id;
                     const isServerDefault = serverDefaultTheme === ct.id;
+                    const typographySummary = formatThemeTypographySummary(ct);
                     return (
                       <button
                         key={ct.id}
@@ -680,6 +731,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <p className="text-[11px] cx-muted mt-0.5 leading-snug">
                             Shared custom theme from Server Control Panel
                           </p>
+                          {typographySummary && (
+                            <p className="text-[10.5px] cx-muted mt-1 truncate tabular-nums">
+                              {typographySummary}
+                            </p>
+                          )}
                         </div>
                       </button>
                     );
@@ -687,6 +743,213 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Theme Details: Interface Font Family, Font Scaling & UI Scaling */}
+            <div className="pt-3 border-t cx-border space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold cx-heading">
+                    Theme Details — Font &amp; Scaling
+                  </div>
+                  <p className="text-[11px] cx-muted">
+                    Adjust interface typography and scaling for{' '}
+                    <span className="cx-heading font-medium">{activeThemeLabel}</span> in this
+                    browser.
+                  </p>
+                </div>
+                {hasDisplayOverrides ? (
+                  <button
+                    type="button"
+                    onClick={onResetThemeDisplayOverrides}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[var(--cx-link)] hover:underline shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Use Theme Defaults</span>
+                  </button>
+                ) : (
+                  <span className="text-[11px] cx-muted shrink-0">Using theme defaults</span>
+                )}
+              </div>
+
+              <div className="p-3.5 rounded-xl border cx-border cx-surface space-y-3.5">
+                {/* UI Font Family */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="theme-details-font-family"
+                      className="text-xs font-medium cx-heading"
+                    >
+                      Interface Font Family
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {themeDisplayOverrides.uiFontFamily !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = { ...themeDisplayOverrides };
+                            delete next.uiFontFamily;
+                            onUpdateThemeDisplayOverrides(next);
+                          }}
+                          className="text-[11px] text-[var(--cx-link)] hover:underline"
+                        >
+                          Theme default
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <select
+                    id="theme-details-font-family"
+                    value={effectiveDisplay.uiFontFamily}
+                    onChange={(e) =>
+                      onUpdateThemeDisplayOverrides({
+                        ...themeDisplayOverrides,
+                        uiFontFamily: e.target.value,
+                      })
+                    }
+                    style={
+                      effectiveDisplay.uiFontFamily
+                        ? { fontFamily: effectiveDisplay.uiFontFamily }
+                        : undefined
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                  >
+                    {!activeFontInPresets && effectiveDisplay.uiFontFamily && (
+                      <option value={effectiveDisplay.uiFontFamily}>
+                        Custom ({effectiveDisplay.uiFontFamily.split(',')[0].replace(/["']/g, '')})
+                      </option>
+                    )}
+                    {UI_FONT_FAMILY_OPTIONS.map((opt) => (
+                      <option key={opt.label} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Separate Font Scaling & UI Scaling sliders */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="theme-details-font-scale"
+                        className="text-xs font-medium cx-heading"
+                      >
+                        Font Scaling
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-mono font-semibold cx-heading tabular-nums">
+                          {Math.round(effectiveDisplay.fontScale * 100)}%
+                        </span>
+                        {themeDisplayOverrides.fontScale !== undefined ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = { ...themeDisplayOverrides };
+                              delete next.fontScale;
+                              onUpdateThemeDisplayOverrides(next);
+                            }}
+                            className="text-[11px] text-[var(--cx-link)] hover:underline"
+                          >
+                            Reset
+                          </button>
+                        ) : effectiveDisplay.fontScale !== DEFAULT_FONT_SCALE ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateThemeDisplayOverrides({
+                                ...themeDisplayOverrides,
+                                fontScale: DEFAULT_FONT_SCALE,
+                              })
+                            }
+                            className="text-[11px] text-[var(--cx-link)] hover:underline"
+                          >
+                            100%
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                    <input
+                      id="theme-details-font-scale"
+                      type="range"
+                      min={Math.round(MIN_FONT_SCALE * 100)}
+                      max={Math.round(MAX_FONT_SCALE * 100)}
+                      step={Math.round(FONT_SCALE_STEP * 100)}
+                      value={Math.round(effectiveDisplay.fontScale * 100)}
+                      onChange={(e) =>
+                        onUpdateThemeDisplayOverrides({
+                          ...themeDisplayOverrides,
+                          fontScale: Number(e.target.value) / 100,
+                        })
+                      }
+                      className="w-full accent-[var(--cx-accent)] cursor-pointer"
+                    />
+                    <p className="text-[11px] cx-muted leading-snug">
+                      Scales interface text independently of buttons and chrome.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="theme-details-ui-scale"
+                        className="text-xs font-medium cx-heading"
+                      >
+                        UI Scaling
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-mono font-semibold cx-heading tabular-nums">
+                          {Math.round(effectiveDisplay.uiScale * 100)}%
+                        </span>
+                        {themeDisplayOverrides.uiScale !== undefined ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = { ...themeDisplayOverrides };
+                              delete next.uiScale;
+                              onUpdateThemeDisplayOverrides(next);
+                            }}
+                            className="text-[11px] text-[var(--cx-link)] hover:underline"
+                          >
+                            Reset
+                          </button>
+                        ) : effectiveDisplay.uiScale !== DEFAULT_UI_SCALE ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateThemeDisplayOverrides({
+                                ...themeDisplayOverrides,
+                                uiScale: DEFAULT_UI_SCALE,
+                              })
+                            }
+                            className="text-[11px] text-[var(--cx-link)] hover:underline"
+                          >
+                            100%
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                    <input
+                      id="theme-details-ui-scale"
+                      type="range"
+                      min={Math.round(MIN_UI_SCALE * 100)}
+                      max={Math.round(MAX_UI_SCALE * 100)}
+                      step={Math.round(UI_SCALE_STEP * 100)}
+                      value={Math.round(effectiveDisplay.uiScale * 100)}
+                      onChange={(e) =>
+                        onUpdateThemeDisplayOverrides({
+                          ...themeDisplayOverrides,
+                          uiScale: Number(e.target.value) / 100,
+                        })
+                      }
+                      className="w-full accent-[var(--cx-accent)] cursor-pointer"
+                    />
+                    <p className="text-[11px] cx-muted leading-snug">
+                      Scales overall workspace chrome, icons, spacing, and text together.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
 
             {/* Personal Custom Themes (Cached strictly in this browser) */}
             <div className="pt-3 border-t cx-border space-y-2.5">
@@ -715,6 +978,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {localCustomThemes.map((ct) => {
                     const isSelected = theme === ct.id;
+                    const typographySummary = formatThemeTypographySummary(ct);
                     return (
                       <div
                         key={ct.id}
@@ -740,6 +1004,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               )}
                             </div>
                             <p className="text-[11px] cx-muted mt-0.5">Saved in this browser</p>
+                            {typographySummary && (
+                              <p className="text-[10.5px] cx-muted mt-0.5 truncate tabular-nums">
+                                {typographySummary}
+                              </p>
+                            )}
                           </div>
                         </button>
                         <div className="flex items-center gap-1 shrink-0">
@@ -901,18 +1170,124 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   )}
 
+                  {/* Theme Typography & Scaling Controls */}
+                  <div className="p-3 rounded-xl border cx-border cx-canvas space-y-3">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="theme-builder-font-family"
+                        className="block text-[11px] font-medium cx-muted"
+                      >
+                        Interface Font Family
+                      </label>
+                      <select
+                        id="theme-builder-font-family"
+                        value={builderFontFamily}
+                        onChange={(e) => setBuilderFontFamily(e.target.value)}
+                        style={builderFontFamily ? { fontFamily: builderFontFamily } : undefined}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border cx-border cx-surface cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                      >
+                        {!builderFontInPresets && builderFontFamily && (
+                          <option value={builderFontFamily}>
+                            Custom ({builderFontFamily.split(',')[0].replace(/["']/g, '')})
+                          </option>
+                        )}
+                        {UI_FONT_FAMILY_OPTIONS.map((opt) => (
+                          <option key={opt.label} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <label htmlFor="theme-builder-font-scale" className="font-medium cx-muted">
+                            Font Scaling
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-semibold cx-heading tabular-nums">
+                              {Math.round(builderFontScale * 100)}%
+                            </span>
+                            {builderFontScale !== DEFAULT_FONT_SCALE && (
+                              <button
+                                type="button"
+                                onClick={() => setBuilderFontScale(DEFAULT_FONT_SCALE)}
+                                className="text-[10.5px] text-[var(--cx-link)] hover:underline"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <input
+                          id="theme-builder-font-scale"
+                          type="range"
+                          min={Math.round(MIN_FONT_SCALE * 100)}
+                          max={Math.round(MAX_FONT_SCALE * 100)}
+                          step={Math.round(FONT_SCALE_STEP * 100)}
+                          value={Math.round(builderFontScale * 100)}
+                          onChange={(e) => setBuilderFontScale(Number(e.target.value) / 100)}
+                          className="w-full accent-[var(--cx-accent)] cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <label htmlFor="theme-builder-ui-scale" className="font-medium cx-muted">
+                            UI Scaling
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-semibold cx-heading tabular-nums">
+                              {Math.round(builderUiScale * 100)}%
+                            </span>
+                            {builderUiScale !== DEFAULT_UI_SCALE && (
+                              <button
+                                type="button"
+                                onClick={() => setBuilderUiScale(DEFAULT_UI_SCALE)}
+                                className="text-[10.5px] text-[var(--cx-link)] hover:underline"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <input
+                          id="theme-builder-ui-scale"
+                          type="range"
+                          min={Math.round(MIN_UI_SCALE * 100)}
+                          max={Math.round(MAX_UI_SCALE * 100)}
+                          step={Math.round(UI_SCALE_STEP * 100)}
+                          value={Math.round(builderUiScale * 100)}
+                          onChange={(e) => setBuilderUiScale(Number(e.target.value) / 100)}
+                          className="w-full accent-[var(--cx-accent)] cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Live Preview Card */}
-                  <div className="rounded-xl border cx-border overflow-hidden flex min-h-[82px]">
+                  <div
+                    className="rounded-xl border cx-border overflow-hidden flex min-h-[84px]"
+                    style={builderFontFamily ? { fontFamily: builderFontFamily } : undefined}
+                  >
                     <div
-                      className="w-28 p-2.5 text-[11px] flex flex-col gap-1 border-r border-black/10"
+                      className="flex flex-col border-r border-black/10 shrink-0"
                       style={{
+                        width: `${Math.round(112 * builderUiScale)}px`,
+                        padding: `${Math.round(10 * builderUiScale)}px`,
+                        gap: `${Math.round(4 * builderUiScale)}px`,
                         backgroundColor: builderColors.sidebar,
                         color: builderColors.text,
+                        fontSize: `${(11 * builderUiScale * builderFontScale).toFixed(1)}px`,
                       }}
                     >
                       <span
-                        className="font-display font-semibold text-xs truncate"
-                        style={{ color: builderColors.heading }}
+                        className="font-semibold truncate"
+                        style={{
+                          color: builderColors.heading,
+                          fontSize: `${(12 * builderUiScale * builderFontScale).toFixed(1)}px`,
+                        }}
                       >
                         Conspectium
                       </span>
@@ -920,28 +1295,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span className="opacity-65 truncate">Factions</span>
                     </div>
                     <div
-                      className="flex-1 p-3 flex flex-col justify-between gap-1.5"
+                      className="flex-1 flex flex-col justify-between"
                       style={{
+                        padding: `${Math.round(12 * builderUiScale)}px`,
+                        gap: `${Math.round(6 * builderUiScale)}px`,
                         backgroundColor: builderColors.bg,
                         color: builderColors.text,
                       }}
                     >
                       <div>
                         <div
-                          className="font-display font-semibold text-sm leading-tight"
-                          style={{ color: builderColors.heading }}
+                          className="font-semibold leading-tight"
+                          style={{
+                            color: builderColors.heading,
+                            fontSize: `${(14 * builderUiScale * builderFontScale).toFixed(1)}px`,
+                          }}
                         >
                           Chapter Heading Preview
                         </div>
-                        <p className="text-[11px] mt-1 leading-snug opacity-90">
-                          Check how headings and lore paragraphs read against your canvas color.
+                        <p
+                          className="mt-1 leading-snug opacity-90"
+                          style={{
+                            fontSize: `${(11 * builderUiScale * builderFontScale).toFixed(1)}px`,
+                          }}
+                        >
+                          Check how headings, font family, and scaling read against your canvas.
                         </p>
                       </div>
                       <span
-                        className="self-start text-[10px] font-semibold px-2 py-0.5 rounded-md"
+                        className="self-start font-semibold rounded-md"
                         style={{
                           backgroundColor: builderColors.accent,
                           color: previewAccentText,
+                          fontSize: `${(10 * builderUiScale * builderFontScale).toFixed(1)}px`,
+                          padding: `${Math.round(3 * builderUiScale)}px ${Math.round(8 * builderUiScale)}px`,
                         }}
                       >
                         Accent Button

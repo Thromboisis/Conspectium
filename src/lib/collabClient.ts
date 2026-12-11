@@ -5,6 +5,8 @@ import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import type {
   AiTokenUsageSummary,
+  CustomThemeDefinition,
+  ThemeId,
   WikiPage,
   WikiSnippet,
   WorkspaceProfile,
@@ -68,6 +70,7 @@ export type WorkspaceSocketEvent =
   | { type: 'snippets:updated'; snippets: WikiSnippet[] }
   | { type: 'saved-colors:updated'; savedColors: string[] }
   | { type: 'token-usage:updated'; summary: AiTokenUsageSummary }
+  | { type: 'themes:updated'; defaultTheme: ThemeId; customThemes: CustomThemeDefinition[] }
   | { type: 'workspace:meta-updated'; profile: WorkspaceProfile }
   | { type: 'project:switched'; projectKey: string };
 

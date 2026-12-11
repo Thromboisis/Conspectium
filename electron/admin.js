@@ -30,13 +30,97 @@
     return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45;
   }
 
+  const UI_FONT_SHORT_LABELS = [
+    {
+      value: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+      label: 'System Sans',
+    },
+    { value: '"Fraunces", Georgia, Cambria, serif', label: 'Fraunces' },
+    { value: 'Georgia, "Times New Roman", Times, serif', label: 'Georgia' },
+    {
+      value: '"Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif',
+      label: 'Palatino',
+    },
+    { value: 'Verdana, Geneva, Tahoma, sans-serif', label: 'Verdana' },
+    { value: '"Trebuchet MS", "Gill Sans", "Segoe UI", sans-serif', label: 'Trebuchet' },
+    {
+      value: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
+      label: 'JetBrains Mono',
+    },
+  ];
+
+  function formatThemeTypographySummary(ct) {
+    if (!ct || typeof ct !== 'object') return '';
+    const parts = [];
+    const font = typeof ct.uiFontFamily === 'string' ? ct.uiFontFamily.trim() : '';
+    if (font) {
+      const match = UI_FONT_SHORT_LABELS.find((opt) => opt.value === font);
+      const shortName = match
+        ? match.label
+        : (font.split(',')[0] || '').replace(/["']/g, '').trim() || 'Custom';
+      parts.push(shortName);
+    }
+    if (typeof ct.fontScale === 'number' && Number.isFinite(ct.fontScale)) {
+      const pct = Math.round(ct.fontScale * 100);
+      if (pct !== 100) parts.push(`Font ${pct}%`);
+    }
+    if (typeof ct.uiScale === 'number' && Number.isFinite(ct.uiScale)) {
+      const pct = Math.round(ct.uiScale * 100);
+      if (pct !== 100) parts.push(`UI ${pct}%`);
+    }
+    return parts.join(' · ');
+  }
+
+  function ensureFontOptionPresent(selectEl, fontValue) {
+    if (!selectEl) return;
+    const prevCustom = selectEl.querySelector('option[data-custom-font="1"]');
+    if (prevCustom) prevCustom.remove();
+    const cleaned = typeof fontValue === 'string' ? fontValue.trim() : '';
+    if (!cleaned) return;
+    const exists = Array.from(selectEl.options).some((opt) => opt.value === cleaned);
+    if (!exists) {
+      const opt = document.createElement('option');
+      opt.value = cleaned;
+      opt.dataset.customFont = '1';
+      const primary = (cleaned.split(',')[0] || '').replace(/["']/g, '').trim() || 'Custom';
+      opt.textContent = `Custom (${primary})`;
+      selectEl.insertBefore(opt, selectEl.options[1] || null);
+    }
+  }
+
   function updateSharedThemePreview() {
     const bg = $('sharedColorBg').value;
     const sidebar = $('sharedColorSidebar').value;
     const heading = $('sharedColorHeading').value;
     const text = $('sharedColorText').value;
     const accent = $('sharedColorAccent').value;
+    const fontFamily = $('sharedThemeFontFamily') ? $('sharedThemeFontFamily').value : '';
+    const fontScalePct = $('sharedThemeFontScale')
+      ? Number($('sharedThemeFontScale').value) || 100
+      : 100;
+    const uiScalePct = $('sharedThemeUiScale')
+      ? Number($('sharedThemeUiScale').value) || 100
+      : 100;
+    const fontScale = fontScalePct / 100;
+    const uiScale = uiScalePct / 100;
 
+    if ($('sharedThemeFontScaleVal')) {
+      $('sharedThemeFontScaleVal').textContent = `${fontScalePct}%`;
+    }
+    if ($('sharedThemeUiScaleVal')) {
+      $('sharedThemeUiScaleVal').textContent = `${uiScalePct}%`;
+    }
+    if ($('resetSharedFontScaleBtn')) {
+      $('resetSharedFontScaleBtn').classList.toggle('hidden', fontScalePct === 100);
+    }
+    if ($('resetSharedUiScaleBtn')) {
+      $('resetSharedUiScaleBtn').classList.toggle('hidden', uiScalePct === 100);
+    }
+    if ($('sharedThemeFontFamily')) {
+      $('sharedThemeFontFamily').style.fontFamily = fontFamily || '';
+    }
+
+    const previewCard = $('sharedThemePreview');
     const previewSidebar = $('previewSidebar');
     const previewBrand = $('previewBrand');
     const previewMain = $('previewMain');
@@ -44,14 +128,32 @@
     const previewText = $('previewText');
     const previewAccent = $('previewAccent');
 
+    if (previewCard) {
+      previewCard.style.fontFamily = fontFamily || '';
+    }
     previewSidebar.style.background = sidebar;
     previewSidebar.style.color = text;
+    previewSidebar.style.padding = `${Math.round(8 * uiScale)}px`;
+    previewSidebar.style.gap = `${Math.round(4 * uiScale)}px`;
+    previewSidebar.style.fontSize = `${(10.5 * uiScale * fontScale).toFixed(1)}px`;
+
     previewBrand.style.color = heading;
+    previewBrand.style.fontSize = `${(11.5 * uiScale * fontScale).toFixed(1)}px`;
+
     previewMain.style.background = bg;
+    previewMain.style.padding = `${Math.round(8 * uiScale)}px ${Math.round(10 * uiScale)}px`;
+    previewMain.style.gap = `${Math.round(4 * uiScale)}px`;
+
     previewHeading.style.color = heading;
+    previewHeading.style.fontSize = `${(13 * uiScale * fontScale).toFixed(1)}px`;
+
     previewText.style.color = text;
+    previewText.style.fontSize = `${(11 * uiScale * fontScale).toFixed(1)}px`;
+
     previewAccent.style.background = accent;
     previewAccent.style.color = isHexDark(accent) ? '#ffffff' : '#0f172a';
+    previewAccent.style.fontSize = `${(10 * uiScale * fontScale).toFixed(1)}px`;
+    previewAccent.style.padding = `${Math.round(2 * uiScale)}px ${Math.round(7 * uiScale)}px`;
   }
 
   function openSharedThemeEditor(themeToEdit) {
@@ -62,6 +164,28 @@
     $('sharedColorHeading').value = themeToEdit?.colors?.heading || '#ffffff';
     $('sharedColorText').value = themeToEdit?.colors?.text || '#d6e0f5';
     $('sharedColorAccent').value = themeToEdit?.colors?.accent || '#6366f1';
+
+    const fontSelect = $('sharedThemeFontFamily');
+    if (fontSelect) {
+      const savedFont = typeof themeToEdit?.uiFontFamily === 'string' ? themeToEdit.uiFontFamily : '';
+      ensureFontOptionPresent(fontSelect, savedFont);
+      fontSelect.value = savedFont;
+    }
+    if ($('sharedThemeFontScale')) {
+      const savedFontScale =
+        typeof themeToEdit?.fontScale === 'number' && Number.isFinite(themeToEdit.fontScale)
+          ? Math.round(themeToEdit.fontScale * 100)
+          : 100;
+      $('sharedThemeFontScale').value = String(Math.max(85, Math.min(130, savedFontScale)));
+    }
+    if ($('sharedThemeUiScale')) {
+      const savedUiScale =
+        typeof themeToEdit?.uiScale === 'number' && Number.isFinite(themeToEdit.uiScale)
+          ? Math.round(themeToEdit.uiScale * 100)
+          : 100;
+      $('sharedThemeUiScale').value = String(Math.max(80, Math.min(125, savedUiScale)));
+    }
+
     $('saveSharedThemeBtn').textContent = themeToEdit ? 'Update Shared Theme' : 'Save Shared Theme';
     updateSharedThemePreview();
     $('sharedThemeForm').classList.remove('hidden');
@@ -299,14 +423,26 @@
           swatch.appendChild(side);
           swatch.appendChild(body);
 
+          const textWrap = document.createElement('div');
+          textWrap.className = 'custom-theme-text';
+
           const labelSpan = document.createElement('span');
           labelSpan.className = 'kv-value';
           labelSpan.style.textAlign = 'left';
           labelSpan.textContent =
             st.defaultTheme === ct.id ? `${ct.label} (Default)` : ct.label;
+          textWrap.appendChild(labelSpan);
+
+          const typographySummary = formatThemeTypographySummary(ct);
+          if (typographySummary) {
+            const subSpan = document.createElement('span');
+            subSpan.className = 'custom-theme-sub';
+            subSpan.textContent = typographySummary;
+            textWrap.appendChild(subSpan);
+          }
 
           meta.appendChild(swatch);
-          meta.appendChild(labelSpan);
+          meta.appendChild(textWrap);
 
           const btns = document.createElement('div');
           btns.className = 'actions';
@@ -740,6 +876,28 @@
     $(colorId).addEventListener('input', updateSharedThemePreview);
   }
 
+  if ($('sharedThemeFontFamily')) {
+    $('sharedThemeFontFamily').addEventListener('change', updateSharedThemePreview);
+  }
+  if ($('sharedThemeFontScale')) {
+    $('sharedThemeFontScale').addEventListener('input', updateSharedThemePreview);
+  }
+  if ($('sharedThemeUiScale')) {
+    $('sharedThemeUiScale').addEventListener('input', updateSharedThemePreview);
+  }
+  if ($('resetSharedFontScaleBtn')) {
+    $('resetSharedFontScaleBtn').addEventListener('click', () => {
+      if ($('sharedThemeFontScale')) $('sharedThemeFontScale').value = '100';
+      updateSharedThemePreview();
+    });
+  }
+  if ($('resetSharedUiScaleBtn')) {
+    $('resetSharedUiScaleBtn').addEventListener('click', () => {
+      if ($('sharedThemeUiScale')) $('sharedThemeUiScale').value = '100';
+      updateSharedThemePreview();
+    });
+  }
+
   $('saveSharedThemeBtn').addEventListener('click', async () => {
     const label = $('sharedThemeNameInput').value.trim();
     if (!label) {
@@ -747,6 +905,14 @@
       $('sharedThemeNameInput').focus();
       return;
     }
+    const fontFamily = $('sharedThemeFontFamily') ? $('sharedThemeFontFamily').value.trim() : '';
+    const fontScalePct = $('sharedThemeFontScale')
+      ? Number($('sharedThemeFontScale').value) || 100
+      : 100;
+    const uiScalePct = $('sharedThemeUiScale')
+      ? Number($('sharedThemeUiScale').value) || 100
+      : 100;
+
     const themeInput = {
       id: editingThemeId || undefined,
       label,
@@ -757,6 +923,9 @@
         text: $('sharedColorText').value,
         accent: $('sharedColorAccent').value,
       },
+      uiFontFamily: fontFamily || undefined,
+      fontScale: fontScalePct / 100,
+      uiScale: uiScalePct / 100,
     };
     const res = await api.saveCustomTheme(themeInput);
     if (res?.payload) renderPayload(res.payload);

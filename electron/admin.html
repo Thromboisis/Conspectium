@@ -514,6 +514,70 @@
         background: var(--surface);
         cursor: pointer;
       }
+      .theme-typography-box {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 8px 9px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+      }
+      .theme-field-row {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .theme-field-label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .theme-field-label strong {
+        color: var(--text);
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      .theme-scale-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        width: 100%;
+      }
+      .theme-scale-range {
+        width: 100%;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+      .theme-reset-link {
+        background: none;
+        border: none;
+        padding: 0;
+        color: var(--accent);
+        font-size: 10.5px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .theme-reset-link:hover {
+        text-decoration: underline;
+      }
+      .custom-theme-text {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+      .custom-theme-sub {
+        font-size: 10.5px;
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-variant-numeric: tabular-nums;
+      }
       .theme-preview-card {
         width: 100%;
         border-radius: 8px;
@@ -806,6 +870,80 @@
                 <span>Accent</span>
                 <input id="sharedColorAccent" type="color" value="#6366f1" />
               </label>
+            </div>
+
+            <div class="theme-typography-box">
+              <div class="theme-field-row">
+                <label class="theme-field-label" for="sharedThemeFontFamily">
+                  <span>Interface Font Family</span>
+                </label>
+                <select id="sharedThemeFontFamily" aria-label="Interface font family" style="width: 100%">
+                  <option value="">Default (Plus Jakarta Sans)</option>
+                  <option value='-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'>System Sans</option>
+                  <option value='"Fraunces", Georgia, Cambria, serif'>Fraunces (Editorial Serif)</option>
+                  <option value='Georgia, "Times New Roman", Times, serif'>Georgia (Classic Serif)</option>
+                  <option value='"Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif'>Palatino (Archival Serif)</option>
+                  <option value='Verdana, Geneva, Tahoma, sans-serif'>Verdana (Wide Legibility)</option>
+                  <option value='"Trebuchet MS", "Gill Sans", "Segoe UI", sans-serif'>Trebuchet (Humanist Sans)</option>
+                  <option value='"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace'>JetBrains Mono (Monospace)</option>
+                </select>
+              </div>
+
+              <div class="theme-scale-grid">
+                <div class="theme-field-row">
+                  <div class="theme-field-label">
+                    <label for="sharedThemeFontScale">Font Scaling</label>
+                    <span>
+                      <strong id="sharedThemeFontScaleVal">100%</strong>
+                      <button
+                        id="resetSharedFontScaleBtn"
+                        type="button"
+                        class="theme-reset-link hidden"
+                        style="margin-left: 5px"
+                      >
+                        Reset
+                      </button>
+                    </span>
+                  </div>
+                  <input
+                    id="sharedThemeFontScale"
+                    class="theme-scale-range"
+                    type="range"
+                    min="85"
+                    max="130"
+                    step="5"
+                    value="100"
+                    aria-label="Font scaling percentage"
+                  />
+                </div>
+
+                <div class="theme-field-row">
+                  <div class="theme-field-label">
+                    <label for="sharedThemeUiScale">UI Scaling</label>
+                    <span>
+                      <strong id="sharedThemeUiScaleVal">100%</strong>
+                      <button
+                        id="resetSharedUiScaleBtn"
+                        type="button"
+                        class="theme-reset-link hidden"
+                        style="margin-left: 5px"
+                      >
+                        Reset
+                      </button>
+                    </span>
+                  </div>
+                  <input
+                    id="sharedThemeUiScale"
+                    class="theme-scale-range"
+                    type="range"
+                    min="80"
+                    max="125"
+                    step="5"
+                    value="100"
+                    aria-label="UI scaling percentage"
+                  />
+                </div>
+              </div>
             </div>
 
             <div id="sharedThemePreview" class="theme-preview-card">
