@@ -21,7 +21,9 @@ import {
   Search,
   Send,
   Sparkles,
+  Square,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import {
@@ -43,7 +45,10 @@ import {
   getPagePathString,
   markdownToRichHtml,
 } from '../lib/wikiUtils';
+import { computeSpeechTextHash, prepareMarkdownForSpeech } from '../lib/ttsUtils';
 import { ContextPagesSelector } from './ContextPagesSelector';
+import { TtsVoicePicker } from './TtsVoicePicker';
+import type { UseWikiTtsReturn } from '../hooks/useWikiTts';
 import type {
   ActiveAiConfigInfo,
   AiChatSession,
@@ -93,6 +98,7 @@ interface GeminiPanelProps {
     parentId: string;
     contentHtml: string;
   }) => Promise<void>;
+  tts?: UseWikiTtsReturn;
 }
 
 const STARTER_PROMPTS = [
@@ -150,6 +156,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   onReplaceCurrentPage,
   onNavigatePage,
   onCreatePageFromAi,
+  tts,
 }) => {
   const availableModels = aiInfo?.availableModels || [];
   const serverDefaultModel = aiInfo?.model || '';
@@ -1318,6 +1325,53 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                                 </>
                               )}
                             </button>
+                            {tts?.supported && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const speechText = prepareMarkdownForSpeech(
+                                    entry.rewrittenMarkdown
+                                  );
+                                  void tts.readText({
+                                    sourceId: `inline-hist:${entry.id}`,
+                                    label: 'Inline AI Output',
+                                    text: speechText,
+                                    sourceLabel: 'Inline AI Output',
+                                    pageId: entry.pageId,
+                                    pageTitle: entry.pageTitle,
+                                    cacheKind: 'inline-response',
+                                    contentHash: computeSpeechTextHash(speechText),
+                                    promptText: entry.instruction,
+                                  });
+                                }}
+                                title="Read this AI output aloud"
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                                  tts.activeSourceId === `inline-hist:${entry.id}` &&
+                                  (tts.status === 'playing' || tts.status === 'loading')
+                                    ? 'border-[#1a73e8] bg-[#1a73e8]/12 text-[#1a73e8] dark:text-blue-400'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                {tts.activeSourceId === `inline-hist:${entry.id}` &&
+                                tts.status === 'loading' ? (
+                                  <>
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                    <span>Loading</span>
+                                  </>
+                                ) : tts.activeSourceId === `inline-hist:${entry.id}` &&
+                                  tts.status === 'playing' ? (
+                                  <>
+                                    <Square className="w-3 h-3 fill-current" />
+                                    <span>Stop</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Volume2 className="w-3 h-3" />
+                                    <span>Listen</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
                             {currentPage && (
                               <button
                                 type="button"
@@ -1420,6 +1474,39 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                   {modelsRefreshFeedback.text}
                 </p>
               )}
+            </div>
+          )}
+
+          {tts && (
+            <div className="pb-2.5 border-b border-slate-200/80 dark:border-slate-800/80 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 shrink-0">
+                  <Volume2 className="w-3.5 h-3.5 text-[#1a73e8] dark:text-blue-400 shrink-0" />
+                  <span>Read Aloud Voice</span>
+                </span>
+                {tts.supported ? (
+                  <TtsVoicePicker
+                    voices={tts.voices}
+                    selectedVoiceId={tts.selectedVoiceId}
+                    onSelectVoice={tts.setSelectedVoiceId}
+                    onPreviewVoice={(id) => void tts.previewVoice(id)}
+                    sampleVoiceState={tts.sampleVoiceState}
+                    sampleError={tts.sampleError}
+                    compact
+                    align="right"
+                    direction="down"
+                  />
+                ) : (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Unavailable
+                  </span>
+                )}
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug">
+                {tts.supported
+                  ? `${tts.voices.find((v) => v.id === tts.selectedVoiceId)?.tone || 'Ready'} · Click a voice to preview or read responses & pages`
+                  : tts.unsupportedReason || 'Not supported by active AI provider'}
+              </p>
             </div>
           )}
 
@@ -1584,7 +1671,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
               </div>
             </div>
           ) : (
-            messages.map((msg) => {
+            messages.map((msg, msgIdx) => {
               const isUser = msg.role === 'user';
 
               // Interactive Ask-First Lookup Approval Card
@@ -1803,6 +1890,64 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                             </>
                           )}
                         </button>
+
+                        {tts?.supported && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const speechText = prepareMarkdownForSpeech(msg.content);
+                              let precedingPrompt: string | undefined;
+                              for (let idx = msgIdx - 1; idx >= 0; idx -= 1) {
+                                if (messages[idx]?.role === 'user' && messages[idx].content.trim()) {
+                                  precedingPrompt = messages[idx].content.trim();
+                                  break;
+                                }
+                              }
+                              void tts.readText({
+                                sourceId: `chat-msg:${msg.id}`,
+                                label: 'AI Co-Writer Response',
+                                text: speechText,
+                                sourceLabel: 'Co-Writer Response',
+                                pageId: currentPage?.id,
+                                pageTitle: currentPage?.title,
+                                cacheKind: 'chat-response',
+                                contentHash: computeSpeechTextHash(speechText),
+                                promptText: precedingPrompt,
+                              });
+                            }}
+                            title={
+                              tts.activeSourceId === `chat-msg:${msg.id}` &&
+                              (tts.status === 'playing' || tts.status === 'loading')
+                                ? 'Stop reading aloud'
+                                : `Read response aloud (${tts.selectedVoiceId})`
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors min-h-[34px] whitespace-nowrap ${
+                              tts.activeSourceId === `chat-msg:${msg.id}` &&
+                              (tts.status === 'playing' || tts.status === 'loading')
+                                ? 'border-[#1a73e8] bg-[#1a73e8]/12 text-[#1a73e8] dark:text-blue-400'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-[#1a73e8] text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {tts.activeSourceId === `chat-msg:${msg.id}` &&
+                            tts.status === 'loading' ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>Loading…</span>
+                              </>
+                            ) : tts.activeSourceId === `chat-msg:${msg.id}` &&
+                              tts.status === 'playing' ? (
+                              <>
+                                <Square className="w-3.5 h-3.5 fill-current" />
+                                <span>Stop</span>
+                              </>
+                            ) : (
+                              <>
+                                <Volume2 className="w-3.5 h-3.5" />
+                                <span>Listen</span>
+                              </>
+                            )}
+                          </button>
+                        )}
 
                         <button
                           type="button"

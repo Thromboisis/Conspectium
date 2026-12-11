@@ -7,15 +7,19 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import type {
   AiContextExcerpt,
+  AiTokenUsage,
   CustomThemeDefinition,
   InlineFollowUpTurn,
   ThemeId,
+  TtsCacheFormat,
+  TtsCacheKind,
 } from './src/types/wiki';
 import { DEFAULT_STYLE_SET_ID, getAllStyleSets } from './src/lib/pageStyleUtils';
 import {
   combineTokenUsage,
   formatAiError,
   generateAiCompletionWithUsage,
+  generateSpeechAudio,
   getActiveAiInfo,
   refreshAvailableAiModels,
   sanitizeModelId,
@@ -76,6 +80,22 @@ import {
   updateWorkspaceStyles,
 } from './server/localStore';
 import { createCollabServer } from './server/collabServer';
+import {
+  clearAllCachedAudio,
+  createCachedAudioFromSingleBuffer,
+  deleteCachedAudioEntry,
+  discardTempBatch,
+  finalizeTempBatchToCache,
+  findMatchingCachedAudio,
+  getTtsCacheSummary,
+  isValidTtsCacheFilename,
+  pruneSupersededPageAudio,
+  resolveCachedAudioFilePath,
+  saveTempBatchChunk,
+  touchCachedAudioPlayed,
+  updateTtsCacheSettings,
+  type TtsUrlSigner,
+} from './server/ttsCacheStore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -324,17 +344,41 @@ export async function startCodexiaServer(
     res.json({ ok: true, token: issueSessionToken() });
   });
 
+  const signTtsFileUrls: TtsUrlSigner = (filename, downloadTitle) => {
+    const ext = path.extname(filename).replace(/^\./, '').toLowerCase() || 'mp4';
+    const safeStem =
+      String(downloadTitle || filename.replace(/\.[^.]+$/, ''))
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 80) || 'audio';
+    const dlParam = `dl=${encodeURIComponent(`${safeStem}.${ext}`)}`;
+    if (!isPasswordProtected()) {
+      return {
+        audioUrl: `/api/ai/tts/cache/files/${filename}`,
+        downloadUrl: `/api/ai/tts/cache/files/${filename}?download=1&${dlParam}`,
+      };
+    }
+    const { msig, mexp } = issueMediaSignature(filename);
+    const authQuery = `msig=${encodeURIComponent(msig)}&mexp=${encodeURIComponent(mexp)}`;
+    return {
+      audioUrl: `/api/ai/tts/cache/files/${filename}?${authQuery}`,
+      downloadUrl: `/api/ai/tts/cache/files/${filename}?${authQuery}&download=1&${dlParam}`,
+    };
+  };
+
   // =========================================================================
   // LOCAL FILESYSTEM WORKSPACE ROUTES
   // =========================================================================
-  app.get('/api/workspace', requireAppAuth, (_req, res) => {
+  app.get('/api/workspace', requireAppAuth, async (_req, res) => {
     try {
       reloadEnvFileIfChanged();
       const data = loadWorkspace();
+      const ttsCache = data.hasActiveProject ? await getTtsCacheSummary(signTtsFileUrls) : undefined;
       res.json({
         ...data,
         snippets: data.hasActiveProject ? listSnippets() : [],
         tokenUsage: data.hasActiveProject ? getAiTokenUsageSummary() : undefined,
+        ttsCache,
         projectKey: getProjectKey(getActiveDataDir()),
         dataDir: '',
         dataDirLocked: true,
@@ -1400,6 +1444,364 @@ export async function startCodexiaServer(
     } catch (err) {
       const formatted = formatAiError(err);
       res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/tts', requireAppAuth, async (req, res) => {
+    try {
+      reloadEnvFileIfChanged();
+      const body = (req.body || {}) as {
+        text?: string;
+        voiceId?: string;
+        styleHint?: string;
+        sourceLabel?: string;
+        pageId?: string | null;
+        pageTitle?: string;
+        isSample?: boolean;
+        cacheKind?: TtsCacheKind;
+        contentHash?: string;
+        promptText?: string;
+        textExcerpt?: string;
+        batchId?: string;
+        chunkIndex?: number;
+        chunkCount?: number;
+        skipCache?: boolean;
+      };
+
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) {
+        res.status(400).json({ error: 'Text is required to read aloud.' });
+        return;
+      }
+
+      const aiInfo = getActiveAiInfo();
+      const requestedVoice = typeof body.voiceId === 'string' && body.voiceId.trim()
+        ? body.voiceId.trim()
+        : aiInfo.tts?.defaultVoiceId || aiInfo.tts?.voices?.[0]?.id || 'Kore';
+      const canCache =
+        !body.isSample &&
+        Boolean(body.cacheKind) &&
+        typeof body.contentHash === 'string' &&
+        body.contentHash.trim().length > 0 &&
+        Boolean(getActiveDataDir());
+      const chunkCount = Math.max(1, Math.floor(Number(body.chunkCount) || 1));
+      const chunkIndex = Math.max(0, Math.floor(Number(body.chunkIndex) || 0));
+
+      // Return already-cached MP4/WAV audio immediately at $0 token cost
+      if (canCache && !body.skipCache && chunkIndex === 0 && body.cacheKind && body.contentHash) {
+        const cachedMatch = await findMatchingCachedAudio(
+          {
+            kind: body.cacheKind,
+            contentHash: body.contentHash,
+            voiceId: requestedVoice,
+            pageId: typeof body.pageId === 'string' ? body.pageId : null,
+          },
+          signTtsFileUrls
+        );
+        if (cachedMatch) {
+          const cacheSummary = await getTtsCacheSummary(signTtsFileUrls);
+          collabServer.broadcastWorkspaceEvent({
+            type: 'tts-cache:updated',
+            summary: cacheSummary,
+          });
+          res.json({
+            cached: true,
+            audioUrl: cachedMatch.audioUrl,
+            mimeType: cachedMatch.mimeType,
+            model: cachedMatch.model,
+            voiceId: cachedMatch.voiceId,
+            cacheEntry: cachedMatch,
+            cacheSummary,
+          });
+          return;
+        }
+      }
+
+      const result = await generateSpeechAudio({
+        text,
+        voiceId: requestedVoice,
+        styleHint: typeof body.styleHint === 'string' ? body.styleHint : undefined,
+      });
+
+      let tokenUsageSummary = undefined;
+      if (result.usage && result.usage.totalTokens > 0) {
+        try {
+          const cleanLabel = String(body.sourceLabel || '').trim();
+          const summaryText = body.isSample
+            ? `Voice sample (${result.voiceId})`
+            : `${cleanLabel ? `${cleanLabel} · ` : ''}Voice: ${result.voiceId} · ${text.replace(/\s+/g, ' ').slice(0, 90)}`;
+          const recorded = recordAiTokenUsage({
+            source: 'tts',
+            model: result.model,
+            providerLabel: aiInfo.providerLabel,
+            pageId: typeof body.pageId === 'string' ? body.pageId : null,
+            pageTitle:
+              typeof body.pageTitle === 'string' && body.pageTitle.trim()
+                ? body.pageTitle.trim()
+                : undefined,
+            summary: summaryText,
+            usage: result.usage,
+          });
+          tokenUsageSummary = recorded.summary;
+          collabServer.broadcastWorkspaceEvent({
+            type: 'token-usage:updated',
+            summary: tokenUsageSummary,
+          });
+        } catch {
+          // Non-fatal: usage ledger write failure should not block audio playback
+        }
+      }
+
+      let cacheEntry = undefined;
+      let cacheSummary = undefined;
+      if (canCache && body.cacheKind && body.contentHash) {
+        try {
+          const buf = Buffer.from(result.audioBase64, 'base64');
+          if (chunkCount <= 1) {
+            const saved = await createCachedAudioFromSingleBuffer(
+              {
+                buffer: buf,
+                mimeType: result.mimeType,
+                kind: body.cacheKind,
+                label: String(body.sourceLabel || body.pageTitle || 'Read Aloud'),
+                promptText: typeof body.promptText === 'string' ? body.promptText : undefined,
+                textExcerpt: typeof body.textExcerpt === 'string' && body.textExcerpt.trim() ? body.textExcerpt : text,
+                voiceId: result.voiceId,
+                model: result.model,
+                pageId: typeof body.pageId === 'string' ? body.pageId : null,
+                pageTitle: typeof body.pageTitle === 'string' ? body.pageTitle : undefined,
+                contentHash: body.contentHash,
+                tokenUsage: result.usage,
+              },
+              signTtsFileUrls
+            );
+            cacheEntry = saved.entry;
+            cacheSummary = saved.summary;
+            collabServer.broadcastWorkspaceEvent({
+              type: 'tts-cache:updated',
+              summary: cacheSummary,
+            });
+          } else if (typeof body.batchId === 'string' && body.batchId.trim()) {
+            saveTempBatchChunk({
+              batchId: body.batchId.trim(),
+              chunkIndex,
+              buffer: buf,
+              mimeType: result.mimeType,
+            });
+          }
+        } catch {
+          // Non-fatal: playback still proceeds even if disk cache write fails
+        }
+      }
+
+      res.json({
+        cached: false,
+        audioBase64: result.audioBase64,
+        audioUrl: cacheEntry?.audioUrl,
+        mimeType: result.mimeType,
+        model: result.model,
+        voiceId: result.voiceId,
+        tokenUsage: result.usage,
+        tokenUsageSummary,
+        cacheEntry,
+        cacheSummary,
+      });
+    } catch (err) {
+      const formatted = formatAiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/tts/cache/finalize', requireAppAuth, async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        batchId?: string;
+        chunkCount?: number;
+        kind?: TtsCacheKind;
+        label?: string;
+        promptText?: string;
+        textExcerpt?: string;
+        voiceId?: string;
+        model?: string;
+        pageId?: string | null;
+        pageTitle?: string;
+        contentHash?: string;
+        tokenUsage?: AiTokenUsage;
+      };
+      if (!body.batchId || !body.kind || !body.contentHash) {
+        res.status(400).json({ error: 'batchId, kind, and contentHash are required.' });
+        return;
+      }
+      const saved = await finalizeTempBatchToCache(
+        {
+          batchId: body.batchId,
+          chunkCount: Number(body.chunkCount) || 1,
+          kind: body.kind,
+          label: String(body.label || body.pageTitle || 'Read Aloud'),
+          promptText: body.promptText,
+          textExcerpt: String(body.textExcerpt || ''),
+          voiceId: String(body.voiceId || 'Kore'),
+          model: String(body.model || ''),
+          pageId: body.pageId ?? null,
+          pageTitle: body.pageTitle,
+          contentHash: body.contentHash,
+          tokenUsage: body.tokenUsage,
+        },
+        signTtsFileUrls
+      );
+      collabServer.broadcastWorkspaceEvent({
+        type: 'tts-cache:updated',
+        summary: saved.summary,
+      });
+      res.json({ cacheEntry: saved.entry, summary: saved.summary });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to finalize cached audio file.',
+      });
+    }
+  });
+
+  app.post('/api/ai/tts/cache/discard', requireAppAuth, (req, res) => {
+    const batchId = typeof (req.body as { batchId?: unknown })?.batchId === 'string'
+      ? (req.body as { batchId: string }).batchId
+      : '';
+    if (batchId) {
+      discardTempBatch(batchId);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/ai/tts/cache', requireAppAuth, async (_req, res) => {
+    try {
+      const summary = await getTtsCacheSummary(signTtsFileUrls);
+      res.json({ summary });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load cached audio history.',
+      });
+    }
+  });
+
+  app.post('/api/ai/tts/cache/:entryId/played', requireAppAuth, async (req, res) => {
+    try {
+      const summary = await touchCachedAudioPlayed(String(req.params.entryId || ''), signTtsFileUrls);
+      if (summary) {
+        collabServer.broadcastWorkspaceEvent({
+          type: 'tts-cache:updated',
+          summary,
+        });
+      }
+      res.json({ summary });
+    } catch {
+      res.json({ summary: null });
+    }
+  });
+
+  app.patch('/api/ai/tts/cache/settings', requireAppAuth, async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        quotaBytes?: number;
+        preferredFormat?: TtsCacheFormat;
+      };
+      const summary = await updateTtsCacheSettings(
+        {
+          quotaBytes: body.quotaBytes,
+          preferredFormat: body.preferredFormat,
+        },
+        signTtsFileUrls
+      );
+      collabServer.broadcastWorkspaceEvent({
+        type: 'tts-cache:updated',
+        summary,
+      });
+      res.json({ summary });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update audio cache settings.',
+      });
+    }
+  });
+
+  app.post('/api/ai/tts/cache/prune-superseded', requireAppAuth, async (_req, res) => {
+    try {
+      const result = await pruneSupersededPageAudio(signTtsFileUrls);
+      collabServer.broadcastWorkspaceEvent({
+        type: 'tts-cache:updated',
+        summary: result.summary,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to prune previous page audio.',
+      });
+    }
+  });
+
+  app.delete('/api/ai/tts/cache/:entryId', requireAppAuth, async (req, res) => {
+    try {
+      const summary = await deleteCachedAudioEntry(String(req.params.entryId || ''), signTtsFileUrls);
+      collabServer.broadcastWorkspaceEvent({
+        type: 'tts-cache:updated',
+        summary,
+      });
+      res.json({ summary });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete cached audio entry.',
+      });
+    }
+  });
+
+  app.delete('/api/ai/tts/cache', requireAppAuth, async (_req, res) => {
+    try {
+      const summary = await clearAllCachedAudio(signTtsFileUrls);
+      collabServer.broadcastWorkspaceEvent({
+        type: 'tts-cache:updated',
+        summary,
+      });
+      res.json({ summary });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to clear cached audio.',
+      });
+    }
+  });
+
+  app.get('/api/ai/tts/cache/files/:filename', (req, res) => {
+    try {
+      const filename = String(req.params.filename || '').trim();
+      if (!isValidTtsCacheFilename(filename)) {
+        res.status(404).json({ error: 'Cached audio file not found.' });
+        return;
+      }
+
+      if (isPasswordProtected()) {
+        const bearerOk = verifySessionToken(extractBearerToken(req));
+        const sigOk = verifyMediaSignature(filename, req.query.msig, req.query.mexp);
+        if (!bearerOk && !sigOk) {
+          res.status(401).json({ error: 'Authentication required to stream cached audio.' });
+          return;
+        }
+      }
+
+      const { filePath, mimeType } = resolveCachedAudioFilePath(filename);
+      const isDownload = req.query.download === '1';
+      const rawDl = typeof req.query.dl === 'string' ? req.query.dl : filename;
+      const safeDl = rawDl.replace(/["\r\n\\/]/g, '_').slice(0, 100) || filename;
+
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader(
+        'Content-Disposition',
+        isDownload ? `attachment; filename="${safeDl}"` : 'inline'
+      );
+      res.setHeader(
+        'Cache-Control',
+        isPasswordProtected() ? 'private, max-age=3600' : 'public, max-age=31536000, immutable'
+      );
+      res.sendFile(filePath);
+    } catch {
+      res.status(404).json({ error: 'Cached audio file not found.' });
     }
   });
 

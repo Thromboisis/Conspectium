@@ -1,9 +1,15 @@
 import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
-import type { ActiveAiConfigInfo, AiModelOption, AiTokenUsage } from '../src/types/wiki';
+import type {
+  ActiveAiConfigInfo,
+  AiModelOption,
+  AiTokenUsage,
+  AiTtsCapability,
+  AiTtsVoiceOption,
+} from '../src/types/wiki';
 import { getServerDefaultAiModel } from './localStore';
 
-export type { ActiveAiConfigInfo, AiModelOption, AiTokenUsage };
+export type { ActiveAiConfigInfo, AiModelOption, AiTokenUsage, AiTtsCapability, AiTtsVoiceOption };
 
 export interface AiChatTurn {
   role: 'user' | 'assistant';
@@ -16,7 +22,36 @@ export interface AiCompletionResult {
 }
 
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const DEFAULT_OPENAI_TTS_MODEL = 'gpt-4o-mini-tts';
 const MODEL_ID_PATTERN = /^[a-zA-Z0-9._:/-]{1,120}$/;
+
+export const GEMINI_TTS_VOICES: AiTtsVoiceOption[] = [
+  { id: 'Kore', label: 'Kore', tone: 'Firm & balanced' },
+  { id: 'Puck', label: 'Puck', tone: 'Upbeat & lively' },
+  { id: 'Charon', label: 'Charon', tone: 'Warm baritone' },
+  { id: 'Fenrir', label: 'Fenrir', tone: 'Deep & dramatic' },
+  { id: 'Zephyr', label: 'Zephyr', tone: 'Bright & airy' },
+  { id: 'Aoede', label: 'Aoede', tone: 'Expressive & clear' },
+  { id: 'Leda', label: 'Leda', tone: 'Youthful & crisp' },
+  { id: 'Orus', label: 'Orus', tone: 'Steady & authoritative' },
+  { id: 'Callirrhoe', label: 'Callirrhoe', tone: 'Easygoing & lyrical' },
+  { id: 'Enceladus', label: 'Enceladus', tone: 'Soft & calm' },
+  { id: 'Umbriel', label: 'Umbriel', tone: 'Smooth & understated' },
+  { id: 'Sulafat', label: 'Sulafat', tone: 'Warm storyteller' },
+];
+
+export const OPENAI_TTS_VOICES: AiTtsVoiceOption[] = [
+  { id: 'alloy', label: 'Alloy', tone: 'Neutral & balanced' },
+  { id: 'ash', label: 'Ash', tone: 'Clear & conversational' },
+  { id: 'coral', label: 'Coral', tone: 'Warm & bright' },
+  { id: 'echo', label: 'Echo', tone: 'Smooth baritone' },
+  { id: 'fable', label: 'Fable', tone: 'Expressive storyteller' },
+  { id: 'nova', label: 'Nova', tone: 'Energetic & clear' },
+  { id: 'onyx', label: 'Onyx', tone: 'Deep & resonant' },
+  { id: 'sage', label: 'Sage', tone: 'Calm & measured' },
+  { id: 'shimmer', label: 'Shimmer', tone: 'Soft & melodic' },
+];
 
 export const GEMINI_MODEL_OPTIONS: AiModelOption[] = [
   {
@@ -53,6 +88,7 @@ interface DiscoveredModelsCache {
 }
 
 let discoveredModelsCache: DiscoveredModelsCache | null = null;
+let cachedTtsClient: { signature: string; client: GoogleGenAI } | null = null;
 
 function isOpenAiCompatibleMode(): boolean {
   return Boolean(process.env.AI_BASE_URL && process.env.AI_BASE_URL.trim());
@@ -242,7 +278,93 @@ export function resolveDefaultModel(): string {
   return savedDefault || sanitizeModelId(process.env.AI_MODEL) || DEFAULT_GEMINI_MODEL;
 }
 
+export function resolveTtsCapability(): AiTtsCapability {
+  const ttsToggle = (process.env.AI_TTS_ENABLED || '').trim().toLowerCase();
+  if (ttsToggle === 'false' || ttsToggle === '0' || ttsToggle === 'off') {
+    return {
+      supported: false,
+      provider: 'unsupported',
+      reason: 'Text-to-Speech is disabled (AI_TTS_ENABLED=false in .env).',
+      voices: [],
+    };
+  }
+
+  if (isOpenAiCompatibleMode()) {
+    const rawUrl = (process.env.AI_BASE_URL || '').trim();
+    let host = rawUrl.toLowerCase();
+    try {
+      host = new URL(rawUrl).host.toLowerCase();
+    } catch {
+      // keep raw
+    }
+    const explicitTtsModel = sanitizeModelId(process.env.AI_TTS_MODEL);
+    const liveCache = getCachedLiveModels();
+    const discoveredTtsModel = liveCache?.models.find((m) =>
+      /(?:tts|speech|kokoro|piper)/i.test(m.id)
+    )?.id;
+    const isOfficialOpenAi = host === 'api.openai.com' || host.endsWith('.openai.com');
+    const forceEnabled = ttsToggle === 'true' || ttsToggle === '1' || ttsToggle === 'on';
+    const hasKey = Boolean(
+      (process.env.AI_API_KEY && process.env.AI_API_KEY.trim()) ||
+        (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim())
+    );
+    const isLocalHost =
+      host.startsWith('localhost') || host.startsWith('127.0.0.1') || host.startsWith('0.0.0.0');
+
+    if (!(isLocalHost || hasKey)) {
+      return {
+        supported: false,
+        provider: 'unsupported',
+        reason: 'Configure AI_API_KEY in .env to enable Text-to-Speech.',
+        voices: [],
+      };
+    }
+
+    if (explicitTtsModel || discoveredTtsModel || isOfficialOpenAi || forceEnabled) {
+      const model = explicitTtsModel || discoveredTtsModel || DEFAULT_OPENAI_TTS_MODEL;
+      return {
+        supported: true,
+        provider: 'openai-compatible',
+        model,
+        defaultVoiceId: OPENAI_TTS_VOICES[0].id,
+        voices: OPENAI_TTS_VOICES,
+      };
+    }
+
+    return {
+      supported: false,
+      provider: 'unsupported',
+      reason:
+        'Connected OpenAI-compatible endpoint may not expose /audio/speech. Set AI_TTS_MODEL in .env if your server supports OpenAI-compatible TTS.',
+      voices: [],
+    };
+  }
+
+  const configured = Boolean(
+    (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()) ||
+      (process.env.AI_API_KEY && process.env.AI_API_KEY.trim())
+  );
+  if (!configured) {
+    return {
+      supported: false,
+      provider: 'unsupported',
+      reason: 'Configure GEMINI_API_KEY in .env to enable Text-to-Speech.',
+      voices: [],
+    };
+  }
+
+  const model = sanitizeModelId(process.env.AI_TTS_MODEL) || DEFAULT_GEMINI_TTS_MODEL;
+  return {
+    supported: true,
+    provider: 'gemini',
+    model,
+    defaultVoiceId: GEMINI_TTS_VOICES[0].id,
+    voices: GEMINI_TTS_VOICES,
+  };
+}
+
 export function getActiveAiInfo(): ActiveAiConfigInfo {
+  const tts = resolveTtsCapability();
   if (isOpenAiCompatibleMode()) {
     const rawUrl = (process.env.AI_BASE_URL || '').trim();
     let host = rawUrl;
@@ -270,6 +392,7 @@ export function getActiveAiInfo(): ActiveAiConfigInfo {
       availableModels: modelInfo.models,
       modelsSource: modelInfo.source,
       modelsRefreshedAt: modelInfo.refreshedAt,
+      tts,
     };
   }
 
@@ -284,6 +407,7 @@ export function getActiveAiInfo(): ActiveAiConfigInfo {
     availableModels: modelInfo.models,
     modelsSource: modelInfo.source,
     modelsRefreshedAt: modelInfo.refreshedAt,
+    tts,
   };
 }
 
@@ -663,6 +787,247 @@ export async function generateAiCompletion(params: {
 }): Promise<string> {
   const result = await generateAiCompletionWithUsage(params);
   return result.text;
+}
+
+function getGeminiTtsClient(): GoogleGenAI {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.AI_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error(
+      'GEMINI_API_KEY is not configured. Set GEMINI_API_KEY in your .env file to use Gemini Text-to-Speech.'
+    );
+  }
+  const signature = crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
+  if (cachedTtsClient && cachedTtsClient.signature === signature) {
+    return cachedTtsClient.client;
+  }
+  const client = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  cachedTtsClient = { signature, client };
+  return client;
+}
+
+function wrapRawPcmAsWavBase64(pcmBase64: string, sampleRate = 24000, channels = 1, bitsPerSample = 16): string {
+  const pcmBuf = Buffer.from(pcmBase64, 'base64');
+  if (pcmBuf.length >= 4 && pcmBuf.subarray(0, 4).toString('ascii') === 'RIFF') {
+    return pcmBase64;
+  }
+  const byteRate = (sampleRate * channels * bitsPerSample) / 8;
+  const blockAlign = (channels * bitsPerSample) / 8;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcmBuf.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcmBuf.length, 40);
+  return Buffer.concat([header, pcmBuf]).toString('base64');
+}
+
+export interface SpeechGenerationResult {
+  audioBase64: string;
+  mimeType: string;
+  model: string;
+  voiceId: string;
+  usage?: AiTokenUsage;
+}
+
+export async function generateSpeechAudio(params: {
+  text: string;
+  voiceId?: string;
+  styleHint?: string;
+}): Promise<SpeechGenerationResult> {
+  const cleanText = String(params.text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleanText) {
+    throw new Error('No text provided to read aloud.');
+  }
+  if (cleanText.length > 5000) {
+    throw new Error('Speech chunk exceeds the 5,000-character per-request limit.');
+  }
+
+  const capability = resolveTtsCapability();
+  if (!capability.supported) {
+    throw new Error(capability.reason || 'Text-to-Speech is not supported by the active AI provider.');
+  }
+
+  if (capability.provider === 'openai-compatible') {
+    const rawBaseUrl = (process.env.AI_BASE_URL || '').trim().replace(/\/+$/, '');
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawBaseUrl);
+    } catch {
+      throw new Error('AI_BASE_URL in .env is not a valid URL.');
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new Error('AI_BASE_URL must use http:// or https://.');
+    }
+
+    const endpoint = rawBaseUrl.endsWith('/chat/completions')
+      ? rawBaseUrl.replace(/\/chat\/completions$/, '/audio/speech')
+      : `${rawBaseUrl}/audio/speech`;
+    const model = capability.model || DEFAULT_OPENAI_TTS_MODEL;
+    const requestedVoice = String(params.voiceId || '').trim();
+    const voiceId =
+      capability.voices.find((v) => v.id === requestedVoice)?.id ||
+      (requestedVoice && /^[a-zA-Z0-9._-]{1,64}$/.test(requestedVoice)
+        ? requestedVoice
+        : capability.defaultVoiceId || OPENAI_TTS_VOICES[0].id);
+
+    const apiKey = (process.env.AI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        voice: voiceId,
+        input: cleanText,
+        response_format: 'mp3',
+        ...(params.styleHint ? { instructions: params.styleHint } : {}),
+      }),
+    });
+
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => '');
+      if (response.status === 404 || response.status === 405 || response.status === 501) {
+        throw new Error(
+          'The connected OpenAI-compatible endpoint does not support /audio/speech Text-to-Speech.'
+        );
+      }
+      let errMsg = `Text-to-Speech endpoint error (${response.status})`;
+      try {
+        const parsed = JSON.parse(errBody) as { error?: { message?: string } | string };
+        if (typeof parsed.error === 'string') errMsg = parsed.error;
+        else if (parsed.error?.message) errMsg = parsed.error.message;
+      } catch {
+        if (errBody) errMsg = `${errMsg}: ${errBody.slice(0, 200)}`;
+      }
+      throw new Error(errMsg);
+    }
+
+    const arrayBuf = await response.arrayBuffer();
+    if (!arrayBuf || arrayBuf.byteLength === 0) {
+      throw new Error('The TTS endpoint returned empty audio.');
+    }
+    const contentType = (response.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+    // Estimate token equivalents for providers that return raw audio bytes without JSON usage metadata
+    const promptTokens = Math.max(1, Math.ceil(cleanText.length / 4));
+    const estSeconds = Math.max(1, cleanText.split(/\s+/).length / 2.6);
+    const outputTokens = Math.max(25, Math.round(estSeconds * 25));
+
+    return {
+      audioBase64: Buffer.from(arrayBuf).toString('base64'),
+      mimeType: contentType || 'audio/mpeg',
+      model,
+      voiceId,
+      usage: {
+        promptTokens,
+        outputTokens,
+        totalTokens: promptTokens + outputTokens,
+      },
+    };
+  }
+
+  // Gemini native v1beta TTS
+  const ttsAi = getGeminiTtsClient();
+  const model = capability.model || DEFAULT_GEMINI_TTS_MODEL;
+  const requestedVoice = String(params.voiceId || '').trim();
+  const voiceId =
+    GEMINI_TTS_VOICES.find((v) => v.id === requestedVoice)?.id ||
+    capability.defaultVoiceId ||
+    GEMINI_TTS_VOICES[0].id;
+
+  const textPart: { text: string; speechMetadata?: { style: string } } = {
+    text: cleanText,
+  };
+  if (params.styleHint && params.styleHint.trim()) {
+    textPart.speechMetadata = { style: params.styleHint.trim().slice(0, 240) };
+  }
+
+  const response = await ttsAi.models.generateContent({
+    model,
+    contents: [
+      {
+        role: 'user',
+        parts: [textPart],
+      },
+    ],
+    config: {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: voiceId,
+          },
+        },
+      },
+    },
+  });
+
+  const parts = response.candidates?.[0]?.content?.parts || [];
+  const audioPart = parts.find((p) => p.inlineData?.data);
+  const rawBase64 = audioPart?.inlineData?.data;
+  if (!rawBase64) {
+    const fallbackText = response.text?.trim();
+    throw new Error(
+      fallbackText
+        ? `Gemini TTS did not return audio (${fallbackText.slice(0, 140)}).`
+        : 'Gemini TTS returned an empty audio response.'
+    );
+  }
+
+  const rawMime = (audioPart?.inlineData?.mimeType || 'audio/wav').toLowerCase();
+  let finalBase64 = rawBase64;
+  let finalMime = 'audio/wav';
+
+  if (rawMime.includes('mp3') || rawMime.includes('mpeg')) {
+    finalMime = 'audio/mpeg';
+  } else if (rawMime.includes('ogg')) {
+    finalMime = 'audio/ogg';
+  } else {
+    // Ensure WAV always has a valid 44-byte RIFF header in case raw L16 PCM is returned
+    const rateMatch = rawMime.match(/rate=(\d{4,6})/);
+    const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+    finalBase64 = wrapRawPcmAsWavBase64(rawBase64, Number.isFinite(sampleRate) ? sampleRate : 24000);
+    finalMime = 'audio/wav';
+  }
+
+  const usage = normalizeGeminiUsage(response.usageMetadata) || {
+    promptTokens: Math.max(1, Math.ceil(cleanText.length / 4)),
+    outputTokens: Math.max(25, Math.round((cleanText.split(/\s+/).length / 2.6) * 25)),
+    totalTokens:
+      Math.max(1, Math.ceil(cleanText.length / 4)) +
+      Math.max(25, Math.round((cleanText.split(/\s+/).length / 2.6) * 25)),
+  };
+
+  return {
+    audioBase64: finalBase64,
+    mimeType: finalMime,
+    model,
+    voiceId,
+    usage,
+  };
 }
 
 export function formatAiError(err: unknown): { status: number; message: string } {

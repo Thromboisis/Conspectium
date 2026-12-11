@@ -1,21 +1,35 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Clock,
+  Download,
+  FileAudio,
   GripHorizontal,
   History,
   Palette,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   Rows3,
   Save,
   Smartphone,
+  Square,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 import { CompactSaveColorButton, SavedColorSwatches } from './SavedColorControls';
+import { TtsVoicePicker } from './TtsVoicePicker';
+import type { UseWikiTtsReturn } from '../hooks/useWikiTts';
+import {
+  computeSpeechTextHash,
+  formatAudioDuration,
+  formatByteSize,
+  prepareHtmlForSpeech,
+} from '../lib/ttsUtils';
 import {
   formatRelativeTime,
   sanitizeWikiHtml,
@@ -44,6 +58,8 @@ import {
   type PageRevision,
   type ThemeDisplaySettings,
   type ThemeId,
+  type TtsCachedAudioEntry,
+  type TtsCacheSummary,
   type UiDensity,
   type WikiPage,
 } from '../types/wiki';
@@ -126,6 +142,9 @@ interface RevisionHistoryModalProps {
   onClose: () => void;
   page: WikiPage | null;
   revisions: PageRevision[];
+  initialRevisionId?: string | null;
+  tts?: UseWikiTtsReturn;
+  ttsCacheSummary?: TtsCacheSummary | null;
   onSaveSnapshot: (summary: string) => void;
   onRestoreRevision: (rev: PageRevision) => void;
 }
@@ -135,15 +154,42 @@ export const RevisionHistoryModal: React.FC<RevisionHistoryModalProps> = ({
   onClose,
   page,
   revisions,
+  initialRevisionId,
+  tts,
+  ttsCacheSummary,
   onSaveSnapshot,
   onRestoreRevision,
 }) => {
   const [selectedRev, setSelectedRev] = useState<PageRevision | null>(null);
   const [note, setNote] = useState('');
 
+  useEffect(() => {
+    if (!open) {
+      setSelectedRev(null);
+      return;
+    }
+    if (initialRevisionId) {
+      const target = revisions.find((r) => r.id === initialRevisionId) || null;
+      if (target) setSelectedRev(target);
+    }
+  }, [open, initialRevisionId, revisions]);
+
   if (!open || !page) return null;
 
+  const pageAudioEntries = (ttsCacheSummary?.entries || []).filter(
+    (entry) => entry.kind === 'page' && entry.pageId === page.id
+  );
+
+  const getRevisionAudioEntries = (rev: PageRevision): TtsCachedAudioEntry[] => {
+    if (pageAudioEntries.length === 0) return [];
+    const revHash = computeSpeechTextHash(prepareHtmlForSpeech(rev.contentHtml, rev.title));
+    return pageAudioEntries.filter(
+      (entry) => entry.revisionId === rev.id || entry.contentHash === revHash
+    );
+  };
+
   const activePreview = selectedRev || revisions[0] || null;
+  const activePreviewAudio = activePreview ? getRevisionAudioEntries(activePreview) : [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-[1px]">
@@ -189,30 +235,42 @@ export const RevisionHistoryModal: React.FC<RevisionHistoryModalProps> = ({
           <div className="md:col-span-4 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 overflow-y-auto p-3 space-y-1.5">
             {revisions.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 p-3">
-                No snapshots recorded yet for this page. Save a snapshot above or use inline AI
-                rewrites to record automatic backups inside your project folder.
+                No snapshots recorded yet for this page. Save a snapshot above, read the page
+                aloud, or use inline AI rewrites to record automatic backups inside your project
+                folder.
               </p>
             ) : (
-              revisions.map((rev) => (
-                <button
-                  key={rev.id}
-                  type="button"
-                  onClick={() => setSelectedRev(rev)}
-                  className={`w-full text-left p-3 rounded-lg border transition-colors ${
-                    activePreview?.id === rev.id
-                      ? 'border-[#1a73e8] bg-blue-50/70 dark:bg-blue-950/30'
-                      : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                  }`}
-                >
-                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                    {rev.summary}
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
-                    <Clock className="w-3 h-3" />
-                    <span>{formatRelativeTime(rev.createdAt)}</span>
-                  </div>
-                </button>
-              ))
+              revisions.map((rev) => {
+                const revAudios = getRevisionAudioEntries(rev);
+                return (
+                  <button
+                    key={rev.id}
+                    type="button"
+                    onClick={() => setSelectedRev(rev)}
+                    className={`w-full text-left p-3 rounded-lg border transition-colors ${
+                      activePreview?.id === rev.id
+                        ? 'border-[#1a73e8] bg-blue-50/70 dark:bg-blue-950/30'
+                        : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {rev.summary}
+                      </span>
+                      {revAudios.length > 0 && (
+                        <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold uppercase">
+                          <FileAudio className="w-2.5 h-2.5" />
+                          <span>{revAudios[0].format}</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
+                      <Clock className="w-3 h-3" />
+                      <span>{formatRelativeTime(rev.createdAt)}</span>
+                    </div>
+                  </button>
+                );
+              })
             )}
           </div>
 
@@ -240,6 +298,70 @@ export const RevisionHistoryModal: React.FC<RevisionHistoryModalProps> = ({
                     <span>Restore This Version</span>
                   </button>
                 </div>
+
+                {activePreviewAudio.length > 0 && (
+                  <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-emerald-50/60 dark:bg-emerald-950/20 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>Cached Version Audio ({activePreviewAudio.length})</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {activePreviewAudio.map((entry) => {
+                        const isPlayingThis =
+                          tts?.activeCacheEntry?.id === entry.id &&
+                          (tts.status === 'playing' || tts.status === 'loading' || tts.status === 'paused');
+                        return (
+                          <div
+                            key={entry.id}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-[#0d1117] text-xs"
+                          >
+                            <span className="font-medium text-slate-800 dark:text-slate-200">
+                              {entry.voiceId}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 uppercase tabular-nums">
+                              {entry.format} · {formatByteSize(entry.byteSize)}
+                              {entry.durationSec ? ` · ${formatAudioDuration(entry.durationSec)}` : ''}
+                            </span>
+                            {tts && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void tts.playCachedEntry(entry, `rev-audio:${entry.id}`)
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+                                  isPlayingThis
+                                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                                    : 'bg-[#1a73e8] hover:bg-[#155ec2] text-white'
+                                }`}
+                              >
+                                {isPlayingThis ? (
+                                  <>
+                                    <Square className="w-2.5 h-2.5 fill-current" />
+                                    <span>Stop</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Play className="w-2.5 h-2.5 fill-current" />
+                                    <span>Play</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                            <a
+                              href={entry.downloadUrl}
+                              download
+                              title={`Download ${entry.format.toUpperCase()}`}
+                              className="p-1 rounded text-slate-600 dark:text-slate-300 hover:text-[#1a73e8]"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </a>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div
                   className="flex-1 overflow-y-auto p-5 codexia-ai-prose text-sm text-slate-800 dark:text-slate-200"
                   dangerouslySetInnerHTML={{
@@ -329,6 +451,9 @@ interface SettingsModalProps {
   savedColors?: string[];
   onSaveCustomColor?: (hex: string) => void;
   onDeleteCustomColor?: (hex: string) => void;
+  tts?: UseWikiTtsReturn;
+  ttsCacheSummary?: TtsCacheSummary | null;
+  onOpenAudioHistory?: () => void;
 }
 
 const DensityMiniPreview: React.FC<{ mode: UiDensity }> = ({ mode }) => {
@@ -426,6 +551,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   savedColors = [],
   onSaveCustomColor,
   onDeleteCustomColor,
+  tts,
+  ttsCacheSummary,
+  onOpenAudioHistory,
 }) => {
   // Personal Custom Theme builder state
   const [builderOpen, setBuilderOpen] = useState(false);
@@ -1360,7 +1488,87 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* 3. Progressive Web App Installation */}
+          {/* 3. Read Aloud (Text-to-Speech) & Audio Cache */}
+          {(tts || ttsCacheSummary) && (
+            <section className="pt-5 border-t cx-border space-y-2.5">
+              <div className="text-xs font-semibold cx-heading flex items-center gap-1.5">
+                <Volume2 className="w-4 h-4 text-[var(--cx-accent)]" />
+                <span>Read Aloud Voice &amp; Audio Cache</span>
+              </div>
+              {tts && (
+                tts.supported ? (
+                  <div className="p-3.5 rounded-xl border cx-border cx-surface flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-semibold cx-heading">
+                        Preferred Voice ID
+                      </div>
+                      <p className="text-[11px] cx-muted">
+                        Used when reading wiki pages, selections, and AI Co-Writer replies. Open the
+                        dropdown and tap ▶ to audition any voice.
+                      </p>
+                    </div>
+                    <TtsVoicePicker
+                      voices={tts.voices}
+                      selectedVoiceId={tts.selectedVoiceId}
+                      onSelectVoice={tts.setSelectedVoiceId}
+                      onPreviewVoice={(id) => void tts.previewVoice(id)}
+                      sampleVoiceState={tts.sampleVoiceState}
+                      sampleError={tts.sampleError}
+                      align="right"
+                      direction="up"
+                    />
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-xl border cx-border cx-surface text-xs cx-muted">
+                    {tts.unsupportedReason || 'Text-to-Speech is unavailable for the connected AI API.'}
+                  </div>
+                )
+              )}
+
+              {ttsCacheSummary && (
+                <div className="p-3.5 rounded-xl border cx-border cx-surface flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-semibold cx-heading flex items-center gap-1.5">
+                      <span>Audio Cache &amp; Warning Limit</span>
+                      {ttsCacheSummary.warningLevel !== 'ok' && (
+                        <AlertTriangle
+                          className={`w-3.5 h-3.5 ${
+                            ttsCacheSummary.warningLevel === 'exceeded'
+                              ? 'text-red-500'
+                              : 'text-amber-500'
+                          }`}
+                        />
+                      )}
+                    </div>
+                    <p className="text-[11px] cx-muted font-mono tabular-nums">
+                      Using {formatByteSize(ttsCacheSummary.usedBytes)} /{' '}
+                      {formatByteSize(ttsCacheSummary.quotaBytes)} ({ttsCacheSummary.entryCount}{' '}
+                      cached ·{' '}
+                      {ttsCacheSummary.preferredFormat === 'mp4' && ttsCacheSummary.ffmpegAvailable
+                        ? 'MP4 AAC'
+                        : 'WAV'}
+                      )
+                    </p>
+                  </div>
+                  {onOpenAudioHistory && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenAudioHistory();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border cx-border cx-canvas cx-heading text-xs font-semibold hover:border-[var(--cx-accent)] transition-colors shrink-0"
+                    >
+                      <FileAudio className="w-3.5 h-3.5" />
+                      <span>Manage Audio &amp; Quota</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 4. Progressive Web App Installation */}
           <section className="pt-5 border-t cx-border space-y-2.5">
             <div className="text-xs font-semibold cx-heading flex items-center gap-1.5">
               <Smartphone className="w-4 h-4 text-[var(--cx-accent)]" />

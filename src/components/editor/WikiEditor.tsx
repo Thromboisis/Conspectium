@@ -71,6 +71,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Split,
+  Square,
   Strikethrough,
   Subscript as SubscriptIcon,
   Superscript as SuperscriptIcon,
@@ -78,8 +79,11 @@ import {
   Trash2,
   Underline as UnderlineIcon,
   Undo2,
+  Volume2,
   X,
 } from 'lucide-react';
+import { computeSpeechTextHash, prepareMarkdownForSpeech } from '../../lib/ttsUtils';
+import type { UseWikiTtsReturn } from '../../hooks/useWikiTts';
 import {
   adjustActiveTableColumnWidth,
   adjustActiveTableRowHeight,
@@ -200,6 +204,7 @@ interface WikiEditorProps {
   savedColors?: string[];
   onSaveCustomColor?: (hex: string) => void;
   onDeleteCustomColor?: (hex: string) => void;
+  tts?: UseWikiTtsReturn;
 }
 
 function renderRemoteCursor(user: { name?: string; color?: string }): HTMLElement {
@@ -391,6 +396,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     savedColors = [],
     onSaveCustomColor,
     onDeleteCustomColor,
+    tts,
   },
   ref
 ) {
@@ -849,7 +855,13 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             const rect = containerRef.current.getBoundingClientRect();
             const centerX = (startCoords.left + endCoords.right) / 2 - rect.left;
             const topY = Math.min(startCoords.top, endCoords.top) - rect.top - 52;
-            const estBarWidth = ed.isEditable ? 560 : 250;
+            const estBarWidth = ed.isEditable
+              ? tts?.supported
+                ? 620
+                : 560
+              : tts?.supported
+                ? 340
+                : 250;
             const maxLeft = Math.max(12, rect.width - estBarWidth);
             setSelectionBarPos({
               top: Math.max(8, topY),
@@ -1163,6 +1175,22 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       setAddedContextFeedback(false);
     }, 1800);
   }, [captureCurrentSelection, onAddHighlightedContextExcerpt, page.id, page.title]);
+
+  const handleReadSelectionAloud = useCallback(() => {
+    if (!tts) return;
+    const captured = captureCurrentSelection();
+    if (!captured || !captured.plainText.trim()) return;
+    void tts.readText({
+      sourceId: `selection:${page.id}`,
+      label: `Selection · ${page.title || 'Untitled Page'}`,
+      text: captured.plainText,
+      sourceLabel: 'Selected Text',
+      pageId: page.id,
+      pageTitle: page.title || 'Untitled Page',
+      cacheKind: 'selection',
+      contentHash: computeSpeechTextHash(captured.plainText),
+    });
+  }, [captureCurrentSelection, page.id, page.title, tts]);
 
   useEffect(() => {
     return () => {
@@ -3326,6 +3354,53 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                                     </>
                                   )}
                                 </button>
+                                {tts?.supported && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const speechText = prepareMarkdownForSpeech(
+                                        entry.rewrittenMarkdown
+                                      );
+                                      void tts.readText({
+                                        sourceId: `inline-hist:${entry.id}`,
+                                        label: 'Inline AI Output',
+                                        text: speechText,
+                                        sourceLabel: 'Inline AI Output',
+                                        pageId: entry.pageId || page.id,
+                                        pageTitle: entry.pageTitle || page.title,
+                                        cacheKind: 'inline-response',
+                                        contentHash: computeSpeechTextHash(speechText),
+                                        promptText: entry.instruction,
+                                      });
+                                    }}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                                      tts.activeSourceId === `inline-hist:${entry.id}` &&
+                                      (tts.status === 'playing' || tts.status === 'loading')
+                                        ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/12 text-[var(--cx-accent)]'
+                                        : 'cx-border cx-surface cx-heading hover:border-[var(--cx-accent)]'
+                                    }`}
+                                    title="Read this AI output aloud"
+                                  >
+                                    {tts.activeSourceId === `inline-hist:${entry.id}` &&
+                                    tts.status === 'loading' ? (
+                                      <>
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                        <span>Loading</span>
+                                      </>
+                                    ) : tts.activeSourceId === `inline-hist:${entry.id}` &&
+                                      tts.status === 'playing' ? (
+                                      <>
+                                        <Square className="w-3 h-3 fill-current" />
+                                        <span>Stop</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Volume2 className="w-3 h-3" />
+                                        <span>Listen</span>
+                                      </>
+                                    )}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3692,6 +3767,53 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                             </>
                           )}
                         </button>
+                        {tts?.supported && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const speechText = prepareMarkdownForSpeech(
+                                diffPreview.rewrittenMarkdown
+                              );
+                              void tts.readText({
+                                sourceId: 'inline-preview',
+                                label: 'Inline AI Output',
+                                text: speechText,
+                                sourceLabel: 'Inline AI Output',
+                                pageId: page.id,
+                                pageTitle: page.title || 'Untitled Page',
+                                cacheKind: 'inline-response',
+                                contentHash: computeSpeechTextHash(speechText),
+                                promptText: diffPreview.instruction,
+                              });
+                            }}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                              tts.activeSourceId === 'inline-preview' &&
+                              (tts.status === 'playing' || tts.status === 'loading')
+                                ? 'border-[#1a73e8] bg-[#1a73e8] text-white'
+                                : 'border-emerald-300/70 dark:border-emerald-800/70 bg-white/80 dark:bg-[#0d1117]/70 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40'
+                            }`}
+                            title="Read proposed AI output aloud"
+                          >
+                            {tts.activeSourceId === 'inline-preview' &&
+                            tts.status === 'loading' ? (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>Loading</span>
+                              </>
+                            ) : tts.activeSourceId === 'inline-preview' &&
+                              tts.status === 'playing' ? (
+                              <>
+                                <Square className="w-3 h-3 fill-current" />
+                                <span>Stop</span>
+                              </>
+                            ) : (
+                              <>
+                                <Volume2 className="w-3 h-3" />
+                                <span>Listen</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
                     <div
@@ -3908,8 +4030,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         </div>
       )}
 
-      {/* Floating Text-Selection Toolbar (Edit mode: AI + context + snippet + formatting; View Only: Add to Context + Save Snippet) */}
-      {selectionBarPos && !inlinePromptOpen && (editable || onAddHighlightedContextExcerpt) && (
+      {/* Floating Text-Selection Toolbar (Edit mode: AI + Read + context + snippet + formatting; View Only: Read + Add to Context + Save Snippet) */}
+      {selectionBarPos &&
+        !inlinePromptOpen &&
+        (editable || onAddHighlightedContextExcerpt || Boolean(tts?.supported)) && (
         <div
           style={{ top: selectionBarPos.top, left: selectionBarPos.left }}
           onMouseDown={(e) => e.preventDefault()}
@@ -3923,6 +4047,37 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>Ask AI</span>
+            </button>
+          )}
+
+          {tts?.supported && (
+            <button
+              type="button"
+              onClick={handleReadSelectionAloud}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                tts.activeSourceId === `selection:${page.id}` &&
+                (tts.status === 'playing' || tts.status === 'loading')
+                  ? 'bg-[#1a73e8]/15 text-[#1a73e8] dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title={`Read selected text aloud (${tts.selectedVoiceId})`}
+            >
+              {tts.activeSourceId === `selection:${page.id}` && tts.status === 'loading' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1a73e8] dark:text-blue-400" />
+                  <span>Loading…</span>
+                </>
+              ) : tts.activeSourceId === `selection:${page.id}` && tts.status === 'playing' ? (
+                <>
+                  <Square className="w-3.5 h-3.5 fill-current text-[#1a73e8] dark:text-blue-400" />
+                  <span>Stop</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="w-3.5 h-3.5 text-[#1a73e8] dark:text-blue-400" />
+                  <span>Read</span>
+                </>
+              )}
             </button>
           )}
 

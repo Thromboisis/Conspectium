@@ -5,12 +5,15 @@ import {
   ChevronRight,
   Coins,
   Eye,
+  FileAudio,
   History,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Sparkles,
+  Square,
+  Volume2,
 } from 'lucide-react';
 import {
   clearSessionToken,
@@ -41,8 +44,13 @@ import {
 } from './lib/collabClient';
 import {
   clearAiTokenLog,
+  clearAiTtsCacheRemote,
+  deleteAiTtsCacheEntryRemote,
   fetchAiTokenLog,
+  fetchAiTtsCacheRemote,
+  pruneSupersededTtsCacheRemote,
   refreshAvailableAiModelsRemote,
+  updateAiTtsCacheSettingsRemote,
 } from './lib/geminiClient';
 import { formatCompactTokenCount, formatUsdCost } from './lib/aiPricing';
 import {
@@ -67,8 +75,16 @@ import { StyleSetModal } from './components/StyleSetModal';
 import { CollaboratorPresenceBar } from './components/CollaboratorPresenceBar';
 import { ImportPagesModal } from './components/ImportPagesModal';
 import { TokenUsageModal } from './components/TokenUsageModal';
+import { AudioHistoryModal } from './components/AudioHistoryModal';
+import { TtsPlayerBar } from './components/TtsPlayerBar';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { useWikiTts } from './hooks/useWikiTts';
+import {
+  computeSpeechTextHash,
+  formatByteSize,
+  prepareHtmlForSpeech,
+} from './lib/ttsUtils';
 import {
   applyThemeToDocument,
   sanitizeCustomTheme,
@@ -95,6 +111,8 @@ import {
   type PageStyleSet,
   type ThemeDisplaySettings,
   type ThemeId,
+  type TtsCacheFormat,
+  type TtsCacheSummary,
   type UiDensity,
   type WikiPage,
   type WikiSnippet,
@@ -522,6 +540,7 @@ export default function App() {
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [historyInitialRevId, setHistoryInitialRevId] = useState<string | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -530,7 +549,10 @@ export default function App() {
   const [tokenUsageSummary, setTokenUsageSummary] = useState<AiTokenUsageSummary>(
     EMPTY_TOKEN_USAGE_SUMMARY
   );
+  const [audioHistoryOpen, setAudioHistoryOpen] = useState(false);
+  const [ttsCacheSummary, setTtsCacheSummary] = useState<TtsCacheSummary | null>(null);
   const [previewStyleSet, setPreviewStyleSet] = useState<PageStyleSet | null>(null);
+  const tts = useWikiTts(aiInfo, setTokenUsageSummary, ttsCacheSummary, setTtsCacheSummary);
 
   const [titleDraft, setTitleDraft] = useState('');
   const [collaborator, setCollaborator] = useState<CollaboratorIdentity>(getCollaboratorIdentity);
@@ -1211,6 +1233,7 @@ export default function App() {
       setPages(safePages);
       setSnippets(Array.isArray(ws?.snippets) ? ws.snippets : []);
       setTokenUsageSummary(ws?.tokenUsage || EMPTY_TOKEN_USAGE_SUMMARY);
+      setTtsCacheSummary(ws?.ttsCache ?? null);
       if (ws?.ai) setAiInfo(ws.ai);
       if (active) {
         const savedLastPageId = readLastActivePageId(nextProjectKey);
@@ -1412,6 +1435,11 @@ export default function App() {
         return;
       }
 
+      if (event.type === 'tts-cache:updated' && event.summary) {
+        setTtsCacheSummary(event.summary);
+        return;
+      }
+
       if (event.type === 'themes:updated') {
         if (typeof event.defaultTheme === 'string' && event.defaultTheme.trim()) {
           setServerDefaultTheme(event.defaultTheme.trim());
@@ -1588,7 +1616,7 @@ export default function App() {
     };
   }, [bootState, hasActiveProject, activePageId]);
 
-  // Fetch revision history from disk whenever active page changes
+  // Fetch revision history from disk whenever active page, modal, or TTS cache updates
   useEffect(() => {
     if (bootState !== 'ready' || !activePageId) {
       setRevisions([]);
@@ -1605,12 +1633,39 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [bootState, activePageId]);
+  }, [
+    bootState,
+    activePageId,
+    historyModalOpen,
+    ttsCacheSummary?.entryCount,
+    ttsCacheSummary?.entries?.[0]?.id,
+  ]);
 
   const activePage = useMemo(
     () => pages.find((p) => p.id === activePageId) || null,
     [pages, activePageId]
   );
+
+  const activePageSpeechText = useMemo(
+    () => (activePage ? prepareHtmlForSpeech(activePage.contentHtml, activePage.title) : ''),
+    [activePage?.contentHtml, activePage?.title]
+  );
+  const activePageSpeechHash = useMemo(
+    () => (activePageSpeechText ? computeSpeechTextHash(activePageSpeechText) : ''),
+    [activePageSpeechText]
+  );
+  const activePageCachedAudio = useMemo(() => {
+    if (!activePage || !activePageSpeechHash || !ttsCacheSummary?.entries?.length) return null;
+    return (
+      ttsCacheSummary.entries.find(
+        (e) =>
+          e.kind === 'page' &&
+          e.pageId === activePage.id &&
+          e.contentHash === activePageSpeechHash &&
+          e.voiceId === tts.selectedVoiceId
+      ) || null
+    );
+  }, [activePage, activePageSpeechHash, ttsCacheSummary?.entries, tts.selectedVoiceId]);
 
   const allStyleSets = useMemo(() => getAllStyleSets(profile), [profile]);
   const overriddenBuiltInIds = useMemo(() => {
@@ -1659,6 +1714,7 @@ export default function App() {
     setPages([]);
     setSnippets([]);
     setTokenUsageSummary(EMPTY_TOKEN_USAGE_SUMMARY);
+    setTtsCacheSummary(null);
     setProfile(null);
     resetNavHistory(null);
     setBootState('locked');
@@ -1684,6 +1740,42 @@ export default function App() {
   const handleClearTokenLog = useCallback(async () => {
     const next = await clearAiTokenLog();
     setTokenUsageSummary(next);
+  }, []);
+
+  const handleRefreshTtsCache = useCallback(async () => {
+    const next = await fetchAiTtsCacheRemote();
+    setTtsCacheSummary(next);
+  }, []);
+
+  const handleOpenAudioHistory = useCallback(() => {
+    setAudioHistoryOpen(true);
+    void handleRefreshTtsCache().catch(() => {
+      // Keep existing summary visible if refresh fails
+    });
+  }, [handleRefreshTtsCache]);
+
+  const handleUpdateTtsCacheSettings = useCallback(
+    async (params: { quotaBytes?: number; preferredFormat?: TtsCacheFormat }) => {
+      const next = await updateAiTtsCacheSettingsRemote(params);
+      setTtsCacheSummary(next);
+    },
+    []
+  );
+
+  const handleDeleteTtsCacheEntry = useCallback(async (entryId: string) => {
+    const next = await deleteAiTtsCacheEntryRemote(entryId);
+    setTtsCacheSummary(next);
+  }, []);
+
+  const handlePruneSupersededTtsCache = useCallback(async (): Promise<number> => {
+    const res = await pruneSupersededTtsCacheRemote();
+    setTtsCacheSummary(res.summary);
+    return res.deletedCount;
+  }, []);
+
+  const handleClearTtsCache = useCallback(async () => {
+    const next = await clearAiTtsCacheRemote();
+    setTtsCacheSummary(next);
   }, []);
 
   const handleSaveSnippet = useCallback(
@@ -2325,7 +2417,44 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setHistoryModalOpen(true)}
+              onClick={handleOpenAudioHistory}
+              className={`cx-header-btn relative inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 min-h-[38px] min-w-[38px] sm:min-w-0 ${
+                ttsCacheSummary?.warningLevel === 'exceeded'
+                  ? 'border-red-400/80 dark:border-red-700/80 text-red-700 dark:text-red-300 bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100/70 dark:hover:bg-red-950/50'
+                  : ttsCacheSummary?.warningLevel === 'near'
+                    ? 'border-amber-400/80 dark:border-amber-700/80 text-amber-800 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100/70 dark:hover:bg-amber-950/50'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title={
+                ttsCacheSummary && ttsCacheSummary.entryCount > 0
+                  ? `Audio History & Cache: ${ttsCacheSummary.entryCount} ${ttsCacheSummary.entryCount === 1 ? 'file' : 'files'} (${formatByteSize(ttsCacheSummary.usedBytes)} / ${formatByteSize(ttsCacheSummary.quotaBytes)})`
+                  : 'View cached voice recordings, MP4 history, and storage quota'
+              }
+              aria-label="Audio history and storage quota"
+            >
+              <FileAudio className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#1a73e8] dark:text-blue-400 shrink-0" />
+              <span className="hidden md:inline">Audio</span>
+              {ttsCacheSummary && ttsCacheSummary.entryCount > 0 && (
+                <span className="hidden sm:inline font-mono tabular-nums text-[11px] opacity-80">
+                  {ttsCacheSummary.entryCount}
+                </span>
+              )}
+              {ttsCacheSummary && ttsCacheSummary.warningLevel !== 'ok' && (
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    ttsCacheSummary.warningLevel === 'exceeded' ? 'bg-red-500' : 'bg-amber-500'
+                  }`}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setHistoryInitialRevId(null);
+                setHistoryModalOpen(true);
+              }}
               disabled={!activePage}
               className="cx-header-btn inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 min-h-[38px] min-w-[38px] sm:min-w-0"
               title="View page revision history"
@@ -2451,6 +2580,63 @@ export default function App() {
                         >
                           Style: {effectivePageStyleSet.name}
                         </button>
+                        {(tts.supported || activePageCachedAudio) && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void tts.readText({
+                                  sourceId: `page:${activePage.id}`,
+                                  label: activePage.title || 'Untitled Page',
+                                  text: activePageSpeechText,
+                                  sourceLabel: 'Wiki Page',
+                                  pageId: activePage.id,
+                                  pageTitle: activePage.title || 'Untitled Page',
+                                  cacheKind: 'page',
+                                  contentHash: activePageSpeechHash,
+                                });
+                              }}
+                              className={`inline-flex items-center gap-1 underline decoration-dotted underline-offset-2 transition-colors ${
+                                tts.activeSourceId === `page:${activePage.id}` &&
+                                (tts.status === 'playing' || tts.status === 'loading')
+                                  ? 'text-[var(--page-link)] font-medium'
+                                  : activePageCachedAudio
+                                    ? 'text-emerald-700 dark:text-emerald-400 hover:text-[var(--page-link)]'
+                                    : 'hover:text-[var(--page-link)]'
+                              }`}
+                              title={
+                                activePageCachedAudio
+                                  ? `Play cached ${activePageCachedAudio.format.toUpperCase()} (${tts.selectedVoiceId}, ${formatByteSize(activePageCachedAudio.byteSize)}) at $0 cost`
+                                  : `Read this wiki page aloud (${tts.selectedVoiceId})`
+                              }
+                            >
+                              {tts.activeSourceId === `page:${activePage.id}` &&
+                              tts.status === 'playing' ? (
+                                <>
+                                  <Square className="w-3 h-3 fill-current" />
+                                  <span>Stop reading</span>
+                                </>
+                              ) : tts.activeSourceId === `page:${activePage.id}` &&
+                                tts.status === 'loading' ? (
+                                <>
+                                  <Volume2 className="w-3 h-3 animate-pulse" />
+                                  <span>Preparing audio…</span>
+                                </>
+                              ) : activePageCachedAudio ? (
+                                <>
+                                  <FileAudio className="w-3 h-3" />
+                                  <span>Read page (cached)</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Volume2 className="w-3 h-3" />
+                                  <span>Read page</span>
+                                </>
+                              )}
+                            </button>
+                          </>
+                        )}
                         {!isEditing && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -2517,6 +2703,7 @@ export default function App() {
                   savedColors={savedColors}
                   onSaveCustomColor={handleSaveCustomColor}
                   onDeleteCustomColor={handleDeleteCustomColor}
+                  tts={tts}
                 />
               </article>
             </div>
@@ -2581,13 +2768,20 @@ export default function App() {
         onCreatePageFromAi={async ({ title, icon, parentId, contentHtml }) => {
           await handleCreatePage(parentId, 'page', { title, icon, contentHtml });
         }}
+        tts={tts}
       />
 
       <RevisionHistoryModal
         open={historyModalOpen}
-        onClose={() => setHistoryModalOpen(false)}
+        onClose={() => {
+          setHistoryModalOpen(false);
+          setHistoryInitialRevId(null);
+        }}
         page={activePage}
         revisions={revisions}
+        initialRevisionId={historyInitialRevId}
+        tts={tts}
+        ttsCacheSummary={ttsCacheSummary}
         onSaveSnapshot={handleSaveSnapshot}
         onRestoreRevision={handleRestoreRevision}
       />
@@ -2612,6 +2806,9 @@ export default function App() {
         savedColors={savedColors}
         onSaveCustomColor={handleSaveCustomColor}
         onDeleteCustomColor={handleDeleteCustomColor}
+        tts={tts}
+        ttsCacheSummary={ttsCacheSummary}
+        onOpenAudioHistory={handleOpenAudioHistory}
       />
 
       <StyleSetModal
@@ -2653,6 +2850,32 @@ export default function App() {
         loading={tokenLogLoading}
         onRefresh={handleRefreshTokenLog}
         onClear={handleClearTokenLog}
+      />
+
+      <AudioHistoryModal
+        open={audioHistoryOpen}
+        onClose={() => setAudioHistoryOpen(false)}
+        summary={ttsCacheSummary}
+        pages={pages}
+        tts={tts}
+        onRefresh={handleRefreshTtsCache}
+        onUpdateSettings={handleUpdateTtsCacheSettings}
+        onDeleteEntry={handleDeleteTtsCacheEntry}
+        onPruneSuperseded={handlePruneSupersededTtsCache}
+        onClearAll={handleClearTtsCache}
+        onOpenPageVersion={(pageId, revId) => {
+          navigateToPage(pageId);
+          if (revId) {
+            setHistoryInitialRevId(revId);
+            setHistoryModalOpen(true);
+          }
+        }}
+      />
+
+      <TtsPlayerBar
+        tts={tts}
+        cacheSummary={ttsCacheSummary}
+        onOpenAudioHistory={handleOpenAudioHistory}
       />
 
       <OfflineIndicator />

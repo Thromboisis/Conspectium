@@ -7,6 +7,7 @@ import type {
   AiTokenUsageSummary,
   CustomThemeDefinition,
   ThemeId,
+  TtsCacheSummary,
   WikiPage,
   WikiSnippet,
   WorkspaceProfile,
@@ -70,6 +71,7 @@ export type WorkspaceSocketEvent =
   | { type: 'snippets:updated'; snippets: WikiSnippet[] }
   | { type: 'saved-colors:updated'; savedColors: string[] }
   | { type: 'token-usage:updated'; summary: AiTokenUsageSummary }
+  | { type: 'tts-cache:updated'; summary: TtsCacheSummary }
   | { type: 'themes:updated'; defaultTheme: ThemeId; customThemes: CustomThemeDefinition[] }
   | { type: 'workspace:meta-updated'; profile: WorkspaceProfile }
   | { type: 'project:switched'; projectKey: string };

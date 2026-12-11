@@ -31,6 +31,7 @@ const SOURCE_LABELS: Record<AiTokenUsageSource, string> = {
   'inline-selection': 'Inline Rewrite',
   'inline-cursor': 'Insert at Cursor',
   'lore-index': 'Lore Index',
+  tts: 'Read Aloud (TTS)',
 };
 
 const SOURCE_BADGE_CLASSES: Record<AiTokenUsageSource, string> = {
@@ -39,6 +40,7 @@ const SOURCE_BADGE_CLASSES: Record<AiTokenUsageSource, string> = {
   'inline-selection': 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
   'inline-cursor': 'bg-teal-500/12 text-teal-700 dark:text-teal-400 border-teal-500/25',
   'lore-index': 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/25',
+  tts: 'bg-violet-500/12 text-violet-700 dark:text-violet-400 border-violet-500/25',
 };
 
 function formatRateLabel(group: Pick<AiTokenUsageModelGroup, 'pricingSource' | 'inputRatePer1M' | 'outputRatePer1M'>): string {

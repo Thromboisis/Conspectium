@@ -44,6 +44,43 @@ const MODEL_PRICE_RULES: ModelPriceRule[] = [
     note: 'Gemini 4 Flash (Hydrogen) public API rate',
   },
 
+  // Google Gemini TTS audio synthesis models (must precede text model regexes)
+  {
+    id: 'gemini-3.8-flash-lite-tts',
+    match: /^gemini-3\.[68]-flash-lite-tts(?:$|-)/i,
+    inputPer1M: 0.5,
+    outputPer1M: 6.0,
+    note: 'Gemini 3.8 Flash-Lite TTS API rate (text in / audio out)',
+  },
+  {
+    id: 'gemini-3.8-flash-tts',
+    match: /^gemini-3\.[568]-flash-tts(?:$|-)/i,
+    inputPer1M: 0.75,
+    outputPer1M: 12.0,
+    note: 'Gemini 3.8 Flash TTS API rate (text in / audio out)',
+  },
+  {
+    id: 'gemini-2.5-flash-tts',
+    match: /^gemini-2\.5-flash-(?:preview-)?tts(?:$|-)/i,
+    inputPer1M: 0.5,
+    outputPer1M: 10.0,
+    note: 'Gemini 2.5 Flash TTS API rate (text in / audio out)',
+  },
+  {
+    id: 'gemini-2.5-pro-tts',
+    match: /^gemini-2\.5-pro-(?:preview-)?tts(?:$|-)/i,
+    inputPer1M: 1.0,
+    outputPer1M: 20.0,
+    note: 'Gemini 2.5 Pro TTS API rate (text in / audio out)',
+  },
+  {
+    id: 'gpt-4o-mini-tts',
+    match: /^gpt-4o-mini-tts(?:$|-)/i,
+    inputPer1M: 0.6,
+    outputPer1M: 12.0,
+    note: 'OpenAI GPT-4o mini TTS API rate (text in / audio out)',
+  },
+
   // Google Gemini 3.x series
   {
     id: 'gemini-3.8-flash-lite',

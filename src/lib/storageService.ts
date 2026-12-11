@@ -6,6 +6,7 @@ import type {
   PageRevision,
   PageStyleSet,
   ServerConfigInfo,
+  TtsCacheSummary,
   WikiPage,
   WikiSnippet,
   WorkspaceProfile,
@@ -84,6 +85,7 @@ export interface LoadedWorkspacePayload {
   pages: WikiPage[];
   snippets?: WikiSnippet[];
   tokenUsage?: AiTokenUsageSummary;
+  ttsCache?: TtsCacheSummary;
   ai: ActiveAiConfigInfo;
 }
 

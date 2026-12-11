@@ -1310,7 +1310,8 @@ function sanitizeUsageSource(raw: unknown): AiTokenUsageSource {
     raw === 'chat-lookup' ||
     raw === 'inline-selection' ||
     raw === 'inline-cursor' ||
-    raw === 'lore-index'
+    raw === 'lore-index' ||
+    raw === 'tts'
   ) {
     return raw;
   }

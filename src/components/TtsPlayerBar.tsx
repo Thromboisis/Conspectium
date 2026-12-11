@@ -1,0 +1,234 @@
+import React from 'react';
+import {
+  AlertTriangle,
+  Download,
+  FileAudio,
+  Loader2,
+  Pause,
+  Play,
+  Square,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { TtsVoicePicker } from './TtsVoicePicker';
+import type { UseWikiTtsReturn } from '../hooks/useWikiTts';
+import { formatAudioDuration, formatByteSize } from '../lib/ttsUtils';
+import type { TtsCacheSummary } from '../types/wiki';
+
+interface TtsPlayerBarProps {
+  tts: UseWikiTtsReturn;
+  cacheSummary?: TtsCacheSummary | null;
+  onOpenAudioHistory?: () => void;
+}
+
+export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
+  tts,
+  cacheSummary,
+  onOpenAudioHistory,
+}) => {
+  if (tts.status === 'idle') return null;
+
+  const isLoading = tts.status === 'loading';
+  const isPlaying = tts.status === 'playing';
+  const isPaused = tts.status === 'paused';
+  const isError = tts.status === 'error';
+  const canSeek =
+    (isPlaying || isPaused) &&
+    Number.isFinite(tts.duration) &&
+    tts.duration > 0 &&
+    (tts.chunkCount <= 1 || tts.isPlayingFromCache);
+
+  return (
+    <div
+      role="region"
+      aria-label="Read aloud audio player"
+      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,600px)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-[#161b22]/95 backdrop-blur-md shadow-2xl px-3.5 py-2.5 flex flex-col gap-2"
+    >
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div
+            className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+              isError
+                ? 'bg-red-500/12 text-red-600 dark:text-red-400'
+                : 'bg-[#1a73e8]/12 text-[#1a73e8] dark:text-blue-400'
+            }`}
+          >
+            {isLoading ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Volume2 className="w-4 h-4" />
+            )}
+          </div>
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {tts.activeLabel || 'Read Aloud'}
+              </span>
+              {tts.isPlayingFromCache && !isError && (
+                <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                  Cached {tts.activeCacheEntry?.format?.toUpperCase() || 'MP4'} · $0
+                </span>
+              )}
+              {!tts.isPlayingFromCache && tts.activeCacheEntry && !isError && (
+                <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide px-1.5 py-0.5 rounded bg-blue-500/12 text-[#1a73e8] dark:text-blue-300">
+                  Saved {tts.activeCacheEntry.format.toUpperCase()}
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-1.5 tabular-nums">
+              <span>
+                {isLoading
+                  ? 'Synthesizing audio…'
+                  : isPlaying
+                    ? 'Playing'
+                    : isPaused
+                      ? 'Paused'
+                      : 'Playback error'}
+              </span>
+              {tts.activeVoiceId && !isError && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{tts.activeVoiceId}</span>
+                </>
+              )}
+              {tts.chunkCount > 1 && !tts.isPlayingFromCache && !isError && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono">
+                    Part {tts.chunkIndex}/{tts.chunkCount}
+                  </span>
+                </>
+              )}
+              {tts.sessionTokenUsage && tts.sessionTokenUsage.totalTokens > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono">
+                    {tts.sessionTokenUsage.totalTokens.toLocaleString()} tok
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {tts.activeCacheEntry && (
+            <a
+              href={tts.activeCacheEntry.downloadUrl}
+              download
+              title={`Download ${tts.activeCacheEntry.format.toUpperCase()} (${formatByteSize(tts.activeCacheEntry.byteSize)})`}
+              aria-label="Download cached audio file"
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors min-h-[34px] min-w-[34px] flex items-center justify-center"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </a>
+          )}
+
+          {onOpenAudioHistory && (
+            <button
+              type="button"
+              onClick={onOpenAudioHistory}
+              title="Open Audio History & Cache Quota"
+              aria-label="Open Audio History"
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors min-h-[34px] min-w-[34px] flex items-center justify-center"
+            >
+              <FileAudio className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {tts.voices.length > 0 && (
+            <TtsVoicePicker
+              voices={tts.voices}
+              selectedVoiceId={tts.selectedVoiceId}
+              onSelectVoice={tts.setSelectedVoiceId}
+              onPreviewVoice={(id) => void tts.previewVoice(id)}
+              sampleVoiceState={tts.sampleVoiceState}
+              sampleError={tts.sampleError}
+              compact
+              align="right"
+              direction="up"
+            />
+          )}
+
+          {(isPlaying || isPaused) && (
+            <button
+              type="button"
+              onClick={tts.togglePauseResume}
+              aria-label={isPlaying ? 'Pause read aloud' : 'Resume read aloud'}
+              title={isPlaying ? 'Pause' : 'Resume'}
+              className="p-2 rounded-lg bg-[#1a73e8] hover:bg-[#155ec2] text-white transition-colors min-h-[34px] min-w-[34px] flex items-center justify-center"
+            >
+              {isPlaying ? (
+                <Pause className="w-3.5 h-3.5 fill-current" />
+              ) : (
+                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={isError ? tts.clearError : tts.stop}
+            aria-label={isError ? 'Dismiss audio error' : 'Stop read aloud'}
+            title={isError ? 'Dismiss' : 'Stop'}
+            className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors min-h-[34px] min-w-[34px] flex items-center justify-center"
+          >
+            {isError ? <X className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5 fill-current" />}
+          </button>
+        </div>
+      </div>
+
+      {canSeek && (
+        <div className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+          <span className="w-8 text-right shrink-0">{formatAudioDuration(tts.currentTime)}</span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0.1, tts.duration)}
+            step={0.1}
+            value={Math.min(tts.currentTime, tts.duration)}
+            onChange={(e) => tts.seekTo(Number(e.target.value))}
+            aria-label="Seek audio playback"
+            className="flex-1 h-1.5 accent-[#1a73e8] cursor-pointer"
+          />
+          <span className="w-8 shrink-0">{formatAudioDuration(tts.duration)}</span>
+        </div>
+      )}
+
+      {cacheSummary && cacheSummary.warningLevel !== 'ok' && !isError && (
+        <div
+          className={`text-[11px] rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 ${
+            cacheSummary.warningLevel === 'exceeded'
+              ? 'bg-red-50 dark:bg-red-950/35 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60'
+              : 'bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60'
+          }`}
+        >
+          <span className="flex items-center gap-1.5 min-w-0 truncate">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              {cacheSummary.warningLevel === 'exceeded'
+                ? `Audio cache exceeded threshold (${formatByteSize(cacheSummary.usedBytes)} / ${formatByteSize(cacheSummary.quotaBytes)})`
+                : `Audio cache nearing limit (${formatByteSize(cacheSummary.usedBytes)} / ${formatByteSize(cacheSummary.quotaBytes)})`}
+            </span>
+          </span>
+          {onOpenAudioHistory && (
+            <button
+              type="button"
+              onClick={onOpenAudioHistory}
+              className="font-semibold underline shrink-0"
+            >
+              Manage
+            </button>
+          )}
+        </div>
+      )}
+
+      {isError && tts.error && (
+        <div className="text-[11px] text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-lg px-2.5 py-1.5 leading-snug">
+          {tts.error}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -491,7 +491,8 @@ export type AiTokenUsageSource =
   | 'chat-lookup'
   | 'inline-selection'
   | 'inline-cursor'
-  | 'lore-index';
+  | 'lore-index'
+  | 'tts';
 
 export type AiPricingSource = 'public-rate' | 'local-free' | 'unlisted';
 
@@ -556,6 +557,65 @@ export interface AiModelOption {
   description: string;
 }
 
+export interface AiTtsVoiceOption {
+  id: string;
+  label: string;
+  tone: string;
+}
+
+export interface AiTtsCapability {
+  supported: boolean;
+  provider: 'gemini' | 'openai-compatible' | 'unsupported';
+  model?: string;
+  reason?: string;
+  defaultVoiceId?: string;
+  voices: AiTtsVoiceOption[];
+}
+
+export type TtsCacheFormat = 'mp4' | 'wav';
+
+export type TtsCacheKind = 'page' | 'chat-response' | 'inline-response' | 'selection';
+
+export type TtsCacheWarningLevel = 'ok' | 'near' | 'exceeded';
+
+export const DEFAULT_TTS_CACHE_QUOTA_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
+
+export interface TtsCachedAudioEntry {
+  id: string;
+  kind: TtsCacheKind;
+  label: string;
+  promptText?: string;
+  textExcerpt: string;
+  voiceId: string;
+  model: string;
+  pageId?: string;
+  pageTitle?: string;
+  revisionId?: string;
+  contentHash: string;
+  filename: string;
+  format: TtsCacheFormat;
+  mimeType: string;
+  byteSize: number;
+  durationSec?: number;
+  tokenUsage?: AiTokenUsage;
+  estimatedCostUsd?: number | null;
+  createdAt: number;
+  lastPlayedAt?: number;
+  audioUrl: string;
+  downloadUrl: string;
+}
+
+export interface TtsCacheSummary {
+  quotaBytes: number;
+  usedBytes: number;
+  percentUsed: number;
+  warningLevel: TtsCacheWarningLevel;
+  preferredFormat: TtsCacheFormat;
+  ffmpegAvailable: boolean;
+  entryCount: number;
+  entries: TtsCachedAudioEntry[];
+}
+
 export interface ActiveAiConfigInfo {
   mode: 'gemini-native' | 'openai-compatible';
   model: string;
@@ -565,6 +625,7 @@ export interface ActiveAiConfigInfo {
   availableModels: AiModelOption[];
   modelsSource?: 'live' | 'preset';
   modelsRefreshedAt?: number;
+  tts?: AiTtsCapability;
 }
 
 export interface ServerConfigInfo {

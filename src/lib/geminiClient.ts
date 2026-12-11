@@ -12,6 +12,10 @@ import type {
   InlineFollowUpTurn,
   LoreIndexStatus,
   PendingLookupRequest,
+  TtsCachedAudioEntry,
+  TtsCacheFormat,
+  TtsCacheKind,
+  TtsCacheSummary,
   WikiPage,
 } from '../types/wiki';
 
@@ -165,6 +169,211 @@ export async function requestAiInlineRewrite(params: {
     tokenUsage: data.tokenUsage,
     tokenUsageSummary: data.tokenUsageSummary,
   };
+}
+
+export interface AiTtsResponse {
+  cached?: boolean;
+  audioBase64?: string;
+  audioUrl?: string;
+  mimeType: string;
+  model: string;
+  voiceId: string;
+  tokenUsage?: AiTokenUsage;
+  tokenUsageSummary?: AiTokenUsageSummary;
+  cacheEntry?: TtsCachedAudioEntry;
+  cacheSummary?: TtsCacheSummary;
+}
+
+export async function requestAiTextToSpeech(params: {
+  text: string;
+  voiceId?: string;
+  styleHint?: string;
+  sourceLabel?: string;
+  pageId?: string | null;
+  pageTitle?: string;
+  isSample?: boolean;
+  cacheKind?: TtsCacheKind;
+  contentHash?: string;
+  promptText?: string;
+  textExcerpt?: string;
+  batchId?: string;
+  chunkIndex?: number;
+  chunkCount?: number;
+  skipCache?: boolean;
+}): Promise<AiTtsResponse> {
+  const response = await fetch('/api/ai/tts', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({
+      text: params.text,
+      voiceId: params.voiceId || undefined,
+      styleHint: params.styleHint || undefined,
+      sourceLabel: params.sourceLabel || undefined,
+      pageId: params.pageId || null,
+      pageTitle: params.pageTitle || undefined,
+      isSample: Boolean(params.isSample),
+      cacheKind: params.cacheKind || undefined,
+      contentHash: params.contentHash || undefined,
+      promptText: params.promptText || undefined,
+      textExcerpt: params.textExcerpt || undefined,
+      batchId: params.batchId || undefined,
+      chunkIndex: typeof params.chunkIndex === 'number' ? params.chunkIndex : undefined,
+      chunkCount: typeof params.chunkCount === 'number' ? params.chunkCount : undefined,
+      skipCache: Boolean(params.skipCache),
+    }),
+  });
+
+  const data = (await response.json().catch(() => ({}))) as Partial<AiTtsResponse> & {
+    error?: string;
+  };
+  if (!response.ok || (!data.audioBase64 && !(data.cached && data.audioUrl))) {
+    throw new Error(data.error || `Text-to-Speech request failed (${response.status})`);
+  }
+  return {
+    cached: Boolean(data.cached),
+    audioBase64: data.audioBase64,
+    audioUrl: data.audioUrl,
+    mimeType: data.mimeType || 'audio/wav',
+    model: data.model || '',
+    voiceId: data.voiceId || params.voiceId || '',
+    tokenUsage: data.tokenUsage,
+    tokenUsageSummary: data.tokenUsageSummary,
+    cacheEntry: data.cacheEntry,
+    cacheSummary: data.cacheSummary,
+  };
+}
+
+export async function finalizeAiTtsCacheRemote(params: {
+  batchId: string;
+  chunkCount: number;
+  kind: TtsCacheKind;
+  label: string;
+  promptText?: string;
+  textExcerpt: string;
+  voiceId: string;
+  model: string;
+  pageId?: string | null;
+  pageTitle?: string;
+  contentHash: string;
+  tokenUsage?: AiTokenUsage;
+}): Promise<{ cacheEntry: TtsCachedAudioEntry; summary: TtsCacheSummary }> {
+  const response = await fetch('/api/ai/tts/cache/finalize', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify(params),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    cacheEntry?: TtsCachedAudioEntry;
+    summary?: TtsCacheSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.cacheEntry || !data.summary) {
+    throw new Error(data.error || `Failed to save cached audio (${response.status})`);
+  }
+  return { cacheEntry: data.cacheEntry, summary: data.summary };
+}
+
+export async function discardAiTtsBatchRemote(batchId: string): Promise<void> {
+  await fetch('/api/ai/tts/cache/discard', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ batchId }),
+  }).catch(() => {});
+}
+
+export async function fetchAiTtsCacheRemote(): Promise<TtsCacheSummary> {
+  const response = await fetch('/api/ai/tts/cache', {
+    headers: getAuthHeaders(),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    summary?: TtsCacheSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.summary) {
+    throw new Error(data.error || `Failed to load audio history (${response.status})`);
+  }
+  return data.summary;
+}
+
+export async function markCachedAudioPlayedRemote(entryId: string): Promise<TtsCacheSummary | null> {
+  try {
+    const response = await fetch(`/api/ai/tts/cache/${encodeURIComponent(entryId)}/played`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    const data = (await response.json().catch(() => ({}))) as { summary?: TtsCacheSummary | null };
+    return data.summary || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateAiTtsCacheSettingsRemote(params: {
+  quotaBytes?: number;
+  preferredFormat?: TtsCacheFormat;
+}): Promise<TtsCacheSummary> {
+  const response = await fetch('/api/ai/tts/cache/settings', {
+    method: 'PATCH',
+    headers: getAuthHeaders(),
+    body: JSON.stringify(params),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    summary?: TtsCacheSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.summary) {
+    throw new Error(data.error || `Failed to update audio cache settings (${response.status})`);
+  }
+  return data.summary;
+}
+
+export async function deleteAiTtsCacheEntryRemote(entryId: string): Promise<TtsCacheSummary> {
+  const response = await fetch(`/api/ai/tts/cache/${encodeURIComponent(entryId)}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    summary?: TtsCacheSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.summary) {
+    throw new Error(data.error || `Failed to delete cached audio (${response.status})`);
+  }
+  return data.summary;
+}
+
+export async function pruneSupersededTtsCacheRemote(): Promise<{
+  deletedCount: number;
+  summary: TtsCacheSummary;
+}> {
+  const response = await fetch('/api/ai/tts/cache/prune-superseded', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    deletedCount?: number;
+    summary?: TtsCacheSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.summary) {
+    throw new Error(data.error || `Failed to prune previous page audio (${response.status})`);
+  }
+  return { deletedCount: data.deletedCount || 0, summary: data.summary };
+}
+
+export async function clearAiTtsCacheRemote(): Promise<TtsCacheSummary> {
+  const response = await fetch('/api/ai/tts/cache', {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    summary?: TtsCacheSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.summary) {
+    throw new Error(data.error || `Failed to clear audio cache (${response.status})`);
+  }
+  return data.summary;
 }
 
 export async function refreshAvailableAiModelsRemote(): Promise<{
