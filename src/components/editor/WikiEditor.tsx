@@ -122,6 +122,7 @@ import {
   STYLE_PARAGRAPH_SPACING_OPTIONS,
 } from '../../lib/pageStyleUtils';
 import {
+  copyTextToClipboard,
   detectRequestedHeaderColor,
   extractPlainText,
   formatRelativeTime,
@@ -3101,10 +3102,82 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
                           {expanded && (
                             <div className="px-3 pb-3 pt-2 border-t cx-border space-y-2">
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-medium cx-muted">
+                                    Prompt Used
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const ok = await copyTextToClipboard(entry.instruction);
+                                      if (!ok) return;
+                                      const key = `prompt:${entry.id}`;
+                                      setCopiedInlineHistId(key);
+                                      setTimeout(
+                                        () =>
+                                          setCopiedInlineHistId((curr) =>
+                                            curr === key ? null : curr
+                                          ),
+                                        1800
+                                      );
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0"
+                                    title="Copy full prompt"
+                                  >
+                                    {copiedInlineHistId === `prompt:${entry.id}` ? (
+                                      <>
+                                        <Check className="w-3 h-3 text-emerald-500" />
+                                        <span>Copied</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3 h-3" />
+                                        <span>Copy Prompt</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                                <div className="text-xs cx-heading cx-surface rounded-md p-2 max-h-32 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                                  {entry.instruction}
+                                </div>
+                              </div>
                               {entry.selectedText && (
                                 <div className="space-y-1">
-                                  <div className="text-[11px] font-medium cx-muted">
-                                    Original Selection
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-medium cx-muted">
+                                      Original Selection
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const ok = await copyTextToClipboard(entry.selectedText);
+                                        if (!ok) return;
+                                        const key = `selection:${entry.id}`;
+                                        setCopiedInlineHistId(key);
+                                        setTimeout(
+                                          () =>
+                                            setCopiedInlineHistId((curr) =>
+                                              curr === key ? null : curr
+                                            ),
+                                          1800
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0"
+                                      title="Copy original selection"
+                                    >
+                                      {copiedInlineHistId === `selection:${entry.id}` ? (
+                                        <>
+                                          <Check className="w-3 h-3 text-emerald-500" />
+                                          <span>Copied</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="w-3 h-3" />
+                                          <span>Copy Selection</span>
+                                        </>
+                                      )}
+                                    </button>
                                   </div>
                                   <div className="text-xs cx-muted cx-surface rounded-md p-2 max-h-24 overflow-y-auto whitespace-pre-wrap">
                                     {entry.selectedText}
@@ -3121,25 +3194,21 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    try {
-                                      await navigator.clipboard.writeText(
-                                        entry.rewrittenMarkdown
-                                      );
-                                      setCopiedInlineHistId(entry.id);
-                                      setTimeout(
-                                        () =>
-                                          setCopiedInlineHistId((curr) =>
-                                            curr === entry.id ? null : curr
-                                          ),
-                                        1800
-                                      );
-                                    } catch {
-                                      // ignore
-                                    }
+                                    const ok = await copyTextToClipboard(entry.rewrittenMarkdown);
+                                    if (!ok) return;
+                                    const key = `output:${entry.id}`;
+                                    setCopiedInlineHistId(key);
+                                    setTimeout(
+                                      () =>
+                                        setCopiedInlineHistId((curr) =>
+                                          curr === key ? null : curr
+                                        ),
+                                      1800
+                                    );
                                   }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0"
                                 >
-                                  {copiedInlineHistId === entry.id ? (
+                                  {copiedInlineHistId === `output:${entry.id}` ? (
                                     <>
                                       <Check className="w-3 h-3 text-emerald-500" />
                                       <span>Copied</span>
@@ -3147,7 +3216,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                                   ) : (
                                     <>
                                       <Copy className="w-3 h-3" />
-                                      <span>Copy</span>
+                                      <span>Copy Output</span>
                                     </>
                                   )}
                                 </button>

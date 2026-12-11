@@ -33,6 +33,7 @@ import {
   sendAiChat,
 } from '../lib/geminiClient';
 import {
+  copyTextToClipboard,
   detectRequestedHeaderColor,
   extractSuggestedTitleFromMarkdown,
   formatRelativeTime,
@@ -320,13 +321,10 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   };
 
   const handleCopyText = async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedHistoryId(id);
-      setTimeout(() => setCopiedHistoryId((curr) => (curr === id ? null : curr)), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopiedHistoryId(id);
+    setTimeout(() => setCopiedHistoryId((curr) => (curr === id ? null : curr)), 1800);
   };
 
   const handleInsertInlineHistory = (entry: AiInlineHistoryEntry) => {
@@ -1052,10 +1050,63 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
 
                       {expanded && (
                         <div className="px-3 pb-3 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                Prompt Used
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyText(`prompt:${entry.id}`, entry.instruction)
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                                title="Copy full prompt"
+                              >
+                                {copiedHistoryId === `prompt:${entry.id}` ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-500" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy Prompt</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                            <div className="text-xs text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-[#161b22] rounded-lg p-2 max-h-36 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                              {entry.instruction}
+                            </div>
+                          </div>
+
                           {entry.selectedText && (
                             <div className="space-y-1">
-                              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                                Original Selection
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                  Original Selection
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyText(`selection:${entry.id}`, entry.selectedText)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                                  title="Copy original selection"
+                                >
+                                  {copiedHistoryId === `selection:${entry.id}` ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-500" />
+                                      <span>Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      <span>Copy Selection</span>
+                                    </>
+                                  )}
+                                </button>
                               </div>
                               <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#161b22] rounded-lg p-2 max-h-28 overflow-y-auto whitespace-pre-wrap leading-relaxed">
                                 {entry.selectedText}
@@ -1076,11 +1127,11 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                             <button
                               type="button"
                               onClick={() =>
-                                void handleCopyText(entry.id, entry.rewrittenMarkdown)
+                                void handleCopyText(`output:${entry.id}`, entry.rewrittenMarkdown)
                               }
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
                             >
-                              {copiedHistoryId === entry.id ? (
+                              {copiedHistoryId === `output:${entry.id}` ? (
                                 <>
                                   <Check className="w-3 h-3 text-emerald-500" />
                                   <span>Copied</span>
@@ -1088,7 +1139,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                               ) : (
                                 <>
                                   <Copy className="w-3 h-3" />
-                                  <span>Copy</span>
+                                  <span>Copy Output</span>
                                 </>
                               )}
                             </button>
@@ -1463,7 +1514,29 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                   }`}
                 >
                   {isUser ? (
-                    <div className="whitespace-pre-wrap">{msg.content}</div>
+                    <div className="space-y-1.5">
+                      <div className="whitespace-pre-wrap">{msg.content}</div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyText(`chat-msg:${msg.id}`, msg.content)}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-white/15 hover:bg-white/25 text-white/90 transition-colors"
+                          title="Copy prompt"
+                        >
+                          {copiedHistoryId === `chat-msg:${msg.id}` ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
                   ) : (
                     <>
                       <div
