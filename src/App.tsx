@@ -84,6 +84,7 @@ import {
   isBuiltInThemeId,
   parseCssColorToHex,
   type ActiveAiConfigInfo,
+  type AiContextExcerpt,
   type AiLookupMode,
   type AiTokenUsageSummary,
   type CustomThemeColors,
@@ -117,6 +118,9 @@ const SAVED_COLORS_STORAGE_KEY = 'conspectium-saved-colors-v1';
 const LOOKUP_MODE_STORAGE_KEY = 'codexia_lookup_mode_v1';
 const AI_MODEL_STORAGE_KEY = 'codexia_ai_model_v1';
 const PINNED_CONTEXT_PAGES_PREFIX = 'codexia_pinned_context_pages_v1:';
+const PINNED_CONTEXT_SNIPPETS_PREFIX = 'codexia_pinned_context_snippets_v1:';
+const PINNED_CONTEXT_EXCERPTS_PREFIX = 'codexia_pinned_context_excerpts_v1:';
+const MAX_PINNED_CONTEXT_ITEMS = 5;
 const LEFT_SIDEBAR_WIDTH_KEY = 'codexia_left_sidebar_width_v1';
 const RIGHT_PANEL_WIDTH_KEY = 'codexia_right_panel_width_v1';
 const SIDEBAR_DESKTOP_OPEN_KEY = 'codexia_sidebar_desktop_open_v1';
@@ -252,9 +256,95 @@ function readPinnedContextPages(key: string): string[] {
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-      .slice(0, 5);
+      .slice(0, MAX_PINNED_CONTEXT_ITEMS);
   } catch {
     return [];
+  }
+}
+
+function readPinnedContextSnippets(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(`${PINNED_CONTEXT_SNIPPETS_PREFIX}${key || 'default'}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+    ).slice(0, MAX_PINNED_CONTEXT_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+function buildExcerptLabel(text: string, pageTitle?: string): string {
+  const compact = text.replace(/\s+/g, ' ').trim();
+  if (compact) {
+    if (compact.length <= 44) return compact;
+    const clipped = compact.slice(0, 41).replace(/\s+\S*$/, '').trim() || compact.slice(0, 41);
+    return `${clipped}…`;
+  }
+  const cleanTitle = (pageTitle || '').trim();
+  return cleanTitle ? `${cleanTitle} excerpt` : 'Highlighted excerpt';
+}
+
+function readPinnedContextExcerpts(key: string): AiContextExcerpt[] {
+  try {
+    const raw = localStorage.getItem(`${PINNED_CONTEXT_EXCERPTS_PREFIX}${key || 'default'}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const result: AiContextExcerpt[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const candidate = item as Partial<AiContextExcerpt>;
+      const id = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+      const text = typeof candidate.text === 'string' ? candidate.text.trim() : '';
+      if (!id || !text) continue;
+      const pageId =
+        typeof candidate.pageId === 'string' && candidate.pageId.trim()
+          ? candidate.pageId.trim()
+          : undefined;
+      const pageTitle =
+        typeof candidate.pageTitle === 'string' && candidate.pageTitle.trim()
+          ? candidate.pageTitle.trim()
+          : undefined;
+      const label =
+        typeof candidate.label === 'string' && candidate.label.trim()
+          ? candidate.label.trim()
+          : buildExcerptLabel(text, pageTitle);
+      const contentHtml =
+        typeof candidate.contentHtml === 'string' && candidate.contentHtml.trim()
+          ? candidate.contentHtml
+          : undefined;
+      const createdAt =
+        typeof candidate.createdAt === 'number' && Number.isFinite(candidate.createdAt)
+          ? candidate.createdAt
+          : Date.now();
+      result.push({
+        id,
+        label,
+        pageId,
+        pageTitle,
+        text: text.slice(0, 12000),
+        contentHtml: contentHtml ? contentHtml.slice(0, 24000) : undefined,
+        createdAt,
+      });
+      if (result.length >= MAX_PINNED_CONTEXT_ITEMS) break;
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function persistPinnedContextExcerpts(key: string, excerpts: AiContextExcerpt[]): void {
+  try {
+    localStorage.setItem(
+      `${PINNED_CONTEXT_EXCERPTS_PREFIX}${key || 'default'}`,
+      JSON.stringify(excerpts.slice(0, MAX_PINNED_CONTEXT_ITEMS))
+    );
+  } catch {
+    // ignore storage restrictions
   }
 }
 
@@ -411,6 +501,8 @@ export default function App() {
   const [lookupMode, setLookupMode] = useState<AiLookupMode>(getInitialLookupMode);
   const [selectedAiModel, setSelectedAiModel] = useState<string | null>(getCachedAiModel);
   const [pinnedContextPageIds, setPinnedContextPageIds] = useState<string[]>([]);
+  const [pinnedContextSnippetIds, setPinnedContextSnippetIds] = useState<string[]>([]);
+  const [pinnedContextExcerpts, setPinnedContextExcerpts] = useState<AiContextExcerpt[]>([]);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
@@ -827,13 +919,33 @@ export default function App() {
 
   useEffect(() => {
     setPinnedContextPageIds(readPinnedContextPages(projectKey));
+    setPinnedContextSnippetIds(readPinnedContextSnippets(projectKey));
+    setPinnedContextExcerpts(readPinnedContextExcerpts(projectKey));
   }, [projectKey]);
+
+  useEffect(() => {
+    if (bootState !== 'ready' || !hasActiveProject) return;
+    const validIds = new Set(snippets.map((s) => s.id));
+    setPinnedContextSnippetIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      if (next.length === prev.length) return prev;
+      try {
+        localStorage.setItem(
+          `${PINNED_CONTEXT_SNIPPETS_PREFIX}${projectKey || 'default'}`,
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [snippets, bootState, hasActiveProject, projectKey]);
 
   const handleChangePinnedContextPageIds = useCallback(
     (nextIds: string[]) => {
       const cleaned = Array.from(
         new Set(nextIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
-      ).slice(0, 5);
+      ).slice(0, MAX_PINNED_CONTEXT_ITEMS);
       setPinnedContextPageIds(cleaned);
       try {
         localStorage.setItem(
@@ -846,6 +958,69 @@ export default function App() {
     },
     [projectKey]
   );
+
+  const handleChangePinnedContextSnippetIds = useCallback(
+    (nextIds: string[]) => {
+      const cleaned = Array.from(
+        new Set(nextIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+      ).slice(0, MAX_PINNED_CONTEXT_ITEMS);
+      setPinnedContextSnippetIds(cleaned);
+      try {
+        localStorage.setItem(
+          `${PINNED_CONTEXT_SNIPPETS_PREFIX}${projectKey || 'default'}`,
+          JSON.stringify(cleaned)
+        );
+      } catch {
+        // ignore
+      }
+    },
+    [projectKey]
+  );
+
+  const handleAddHighlightedContextExcerpt = useCallback(
+    (input: { pageId: string; pageTitle: string; text: string; contentHtml: string }) => {
+      const cleanText = (input.text || '').trim().slice(0, 12000);
+      if (!cleanText) return;
+      const cleanPageId = input.pageId?.trim() || undefined;
+      const cleanPageTitle = input.pageTitle?.trim() || undefined;
+      const cleanHtml = (input.contentHtml || '').trim().slice(0, 24000) || undefined;
+      const entry: AiContextExcerpt = {
+        id: `excerpt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        label: buildExcerptLabel(cleanText, cleanPageTitle),
+        pageId: cleanPageId,
+        pageTitle: cleanPageTitle,
+        text: cleanText,
+        contentHtml: cleanHtml,
+        createdAt: Date.now(),
+      };
+      setPinnedContextExcerpts((prev) => {
+        const deduped = prev.filter(
+          (item) => !(item.pageId === cleanPageId && item.text.trim() === cleanText)
+        );
+        const next = [...deduped, entry].slice(-MAX_PINNED_CONTEXT_ITEMS);
+        persistPinnedContextExcerpts(projectKey, next);
+        return next;
+      });
+    },
+    [projectKey]
+  );
+
+  const handleRemovePinnedContextExcerpt = useCallback(
+    (excerptId: string) => {
+      setPinnedContextExcerpts((prev) => {
+        const next = prev.filter((item) => item.id !== excerptId);
+        if (next.length === prev.length) return prev;
+        persistPinnedContextExcerpts(projectKey, next);
+        return next;
+      });
+    },
+    [projectKey]
+  );
+
+  const handleClearPinnedContextExcerpts = useCallback(() => {
+    setPinnedContextExcerpts([]);
+    persistPinnedContextExcerpts(projectKey, []);
+  }, [projectKey]);
 
   const navigateToPage = useCallback(
     (pageId: string) => {
@@ -2245,6 +2420,12 @@ export default function App() {
                   useFullWikiContext={useFullWikiContext}
                   pinnedContextPageIds={pinnedContextPageIds}
                   onChangePinnedContextPageIds={handleChangePinnedContextPageIds}
+                  pinnedContextSnippetIds={pinnedContextSnippetIds}
+                  onChangePinnedContextSnippetIds={handleChangePinnedContextSnippetIds}
+                  pinnedContextExcerpts={pinnedContextExcerpts}
+                  onAddHighlightedContextExcerpt={handleAddHighlightedContextExcerpt}
+                  onRemovePinnedContextExcerpt={handleRemovePinnedContextExcerpt}
+                  onClearPinnedContextExcerpts={handleClearPinnedContextExcerpts}
                   aiModel={
                     (selectedAiModel && aiInfo?.availableModels?.some((m) => m.id === selectedAiModel)
                       ? selectedAiModel
@@ -2308,6 +2489,7 @@ export default function App() {
         onClose={() => setAiPanelOpen(false)}
         currentPage={activePage}
         allPages={pages}
+        snippets={snippets}
         aiInfo={aiInfo}
         selectedModel={selectedAiModel}
         onChangeModel={handleChangeAiModel}
@@ -2317,6 +2499,11 @@ export default function App() {
         onToggleFullWikiContext={setUseFullWikiContext}
         pinnedContextPageIds={pinnedContextPageIds}
         onChangePinnedContextPageIds={handleChangePinnedContextPageIds}
+        pinnedContextSnippetIds={pinnedContextSnippetIds}
+        onChangePinnedContextSnippetIds={handleChangePinnedContextSnippetIds}
+        pinnedContextExcerpts={pinnedContextExcerpts}
+        onRemovePinnedContextExcerpt={handleRemovePinnedContextExcerpt}
+        onClearPinnedContextExcerpts={handleClearPinnedContextExcerpts}
         lookupMode={lookupMode}
         onChangeLookupMode={handleChangeLookupMode}
         onNavigatePage={navigateToPage}

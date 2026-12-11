@@ -43,12 +43,14 @@ import { ContextPagesSelector } from './ContextPagesSelector';
 import type {
   ActiveAiConfigInfo,
   AiChatSession,
+  AiContextExcerpt,
   AiInlineHistoryEntry,
   AiLookupMode,
   AiTokenUsageSummary,
   ChatMessage,
   LoreIndexStatus,
   WikiPage,
+  WikiSnippet,
 } from '../types/wiki';
 
 interface GeminiPanelProps {
@@ -61,6 +63,7 @@ interface GeminiPanelProps {
   onClose: () => void;
   currentPage: WikiPage | null;
   allPages: WikiPage[];
+  snippets: WikiSnippet[];
   aiInfo: ActiveAiConfigInfo | null;
   selectedModel: string | null;
   onChangeModel: (model: string | null) => void;
@@ -70,6 +73,11 @@ interface GeminiPanelProps {
   onToggleFullWikiContext: (val: boolean) => void;
   pinnedContextPageIds: string[];
   onChangePinnedContextPageIds: (ids: string[]) => void;
+  pinnedContextSnippetIds: string[];
+  onChangePinnedContextSnippetIds: (ids: string[]) => void;
+  pinnedContextExcerpts: AiContextExcerpt[];
+  onRemovePinnedContextExcerpt: (id: string) => void;
+  onClearPinnedContextExcerpts: () => void;
   lookupMode: AiLookupMode;
   onChangeLookupMode: (mode: AiLookupMode) => void;
   onInsertIntoCurrentPage: (richHtml: string) => void;
@@ -117,6 +125,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   onClose,
   currentPage,
   allPages,
+  snippets,
   aiInfo,
   selectedModel,
   onChangeModel,
@@ -126,6 +135,11 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   onToggleFullWikiContext,
   pinnedContextPageIds,
   onChangePinnedContextPageIds,
+  pinnedContextSnippetIds,
+  onChangePinnedContextSnippetIds,
+  pinnedContextExcerpts,
+  onRemovePinnedContextExcerpt,
+  onClearPinnedContextExcerpts,
   lookupMode,
   onChangeLookupMode,
   onInsertIntoCurrentPage,
@@ -424,6 +438,8 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         useFullWikiContext,
         lookupMode,
         contextPageIds: pinnedContextPageIds,
+        contextSnippetIds: pinnedContextSnippetIds,
+        contextExcerpts: pinnedContextExcerpts,
         model: effectiveModel || undefined,
       });
       if (result.tokenUsageSummary) {
@@ -534,6 +550,8 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         lookupMode,
         approvedPageIds: skipLookup ? undefined : chosenIds,
         contextPageIds: pinnedContextPageIds,
+        contextSnippetIds: pinnedContextSnippetIds,
+        contextExcerpts: pinnedContextExcerpts,
         skipLookup,
         model: effectiveModel || undefined,
       });
@@ -1288,13 +1306,19 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
             </div>
           )}
 
-          {/* Pinned Reference / Style Guide Pages */}
+          {/* Pinned Reference Pages, Snippets & Highlighted Excerpts */}
           <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-1.5">
             <ContextPagesSelector
               allPages={allPages}
               currentPageId={currentPage?.id}
               selectedPageIds={pinnedContextPageIds}
               onChangeSelectedIds={onChangePinnedContextPageIds}
+              snippets={snippets}
+              selectedSnippetIds={pinnedContextSnippetIds}
+              onChangeSelectedSnippetIds={onChangePinnedContextSnippetIds}
+              pinnedExcerpts={pinnedContextExcerpts}
+              onRemovePinnedExcerpt={onRemovePinnedContextExcerpt}
+              onClearPinnedExcerpts={onClearPinnedContextExcerpts}
               disabled={loading}
               compact
             />
@@ -1460,18 +1484,38 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                                 Full text used ({msg.matchedSources.length} of{' '}
                                 {msg.totalPagesInWiki || allPages.length}):{' '}
                               </span>
-                              {msg.matchedSources.map((src, idx) => (
-                                <React.Fragment key={src.id}>
-                                  {idx > 0 && <span aria-hidden="true"> · </span>}
-                                  <button
-                                    type="button"
-                                    onClick={() => onNavigatePage(src.id)}
-                                    className="text-[#1a73e8] dark:text-blue-400 hover:underline"
-                                  >
-                                    {src.title}
-                                  </button>
-                                </React.Fragment>
-                              ))}
+                              {msg.matchedSources.map((src, idx) => {
+                                const navTargetId =
+                                  src.reason === 'pinned-snippet'
+                                    ? null
+                                    : src.reason === 'pinned-excerpt'
+                                      ? src.pageId || null
+                                      : src.id;
+                                const label =
+                                  src.reason === 'pinned-snippet'
+                                    ? `Snippet: ${src.title}`
+                                    : src.reason === 'pinned-excerpt'
+                                      ? `Excerpt: ${src.title}`
+                                      : src.title;
+                                return (
+                                  <React.Fragment key={`${src.reason}:${src.id}`}>
+                                    {idx > 0 && <span aria-hidden="true"> · </span>}
+                                    {navTargetId ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => onNavigatePage(navTargetId)}
+                                        className="text-[#1a73e8] dark:text-blue-400 hover:underline"
+                                      >
+                                        {label}
+                                      </button>
+                                    ) : (
+                                      <span className="text-slate-600 dark:text-slate-300">
+                                        {label}
+                                      </span>
+                                    )}
+                                  </React.Fragment>
+                                );
+                              })}
                             </div>
                           )}
                           {msg.tokenUsage && (

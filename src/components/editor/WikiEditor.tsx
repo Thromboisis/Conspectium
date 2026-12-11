@@ -57,6 +57,7 @@ import {
   Minus,
   PaintBucket,
   Plus,
+  Quote,
   Redo2,
   RefreshCw,
   RotateCcw,
@@ -133,6 +134,7 @@ import {
   parseCssColorToHex,
   TABLE_CELL_PRESETS,
   type ActiveAiConfigInfo,
+  type AiContextExcerpt,
   type AiInlineHistoryEntry,
   type AiTokenUsageSummary,
   type InlineDiffPreview,
@@ -158,6 +160,17 @@ interface WikiEditorProps {
   useFullWikiContext: boolean;
   pinnedContextPageIds?: string[];
   onChangePinnedContextPageIds?: (ids: string[]) => void;
+  pinnedContextSnippetIds?: string[];
+  onChangePinnedContextSnippetIds?: (ids: string[]) => void;
+  pinnedContextExcerpts?: AiContextExcerpt[];
+  onAddHighlightedContextExcerpt?: (excerpt: {
+    pageId: string;
+    pageTitle: string;
+    text: string;
+    contentHtml: string;
+  }) => void;
+  onRemovePinnedContextExcerpt?: (id: string) => void;
+  onClearPinnedContextExcerpts?: () => void;
   aiModel?: string;
   aiInfo?: ActiveAiConfigInfo | null;
   selectedAiModel?: string | null;
@@ -341,6 +354,12 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     useFullWikiContext,
     pinnedContextPageIds = [],
     onChangePinnedContextPageIds,
+    pinnedContextSnippetIds = [],
+    onChangePinnedContextSnippetIds,
+    pinnedContextExcerpts = [],
+    onAddHighlightedContextExcerpt,
+    onRemovePinnedContextExcerpt,
+    onClearPinnedContextExcerpts,
     aiModel,
     aiInfo,
     selectedAiModel,
@@ -446,6 +465,8 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const [inlineHistoryLoading, setInlineHistoryLoading] = useState(false);
   const [expandedInlineHistId, setExpandedInlineHistId] = useState<string | null>(null);
   const [copiedInlineHistId, setCopiedInlineHistId] = useState<string | null>(null);
+  const [addedContextFeedback, setAddedContextFeedback] = useState(false);
+  const addedContextTimerRef = useRef<number | null>(null);
 
   openMediaDialogRef.current = (kind) => setMediaDialogKind(kind);
 
@@ -738,20 +759,20 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     (ed: NonNullable<ReturnType<typeof useEditor>>) => {
       if (!ed.isEditable) {
         setInTable(false);
-        setSelectionBarPos(null);
-        return;
-      }
-
-      const tableActive = ed.isActive('table');
-      setInTable(tableActive);
-      if (tableActive) {
-        setActiveCellBg(getActiveTableCellColor(ed));
-        setTableSizeInfo(getActiveTableSizeInfo(ed));
-      } else {
         setTableSizeInfo(null);
-        setOpenRibbonMenu((m) =>
-          m === 'tableSize' || m === 'tableCellColor' ? null : m
-        );
+        setOpenRibbonMenu(null);
+      } else {
+        const tableActive = ed.isActive('table');
+        setInTable(tableActive);
+        if (tableActive) {
+          setActiveCellBg(getActiveTableCellColor(ed));
+          setTableSizeInfo(getActiveTableSizeInfo(ed));
+        } else {
+          setTableSizeInfo(null);
+          setOpenRibbonMenu((m) =>
+            m === 'tableSize' || m === 'tableCellColor' ? null : m
+          );
+        }
       }
 
       const { from, to, empty } = ed.state.selection;
@@ -764,9 +785,11 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             const rect = containerRef.current.getBoundingClientRect();
             const centerX = (startCoords.left + endCoords.right) / 2 - rect.left;
             const topY = Math.min(startCoords.top, endCoords.top) - rect.top - 52;
+            const estBarWidth = ed.isEditable ? 560 : 250;
+            const maxLeft = Math.max(12, rect.width - estBarWidth);
             setSelectionBarPos({
               top: Math.max(8, topY),
-              left: Math.max(12, Math.min(rect.width - 500, centerX - 240)),
+              left: Math.max(12, Math.min(maxLeft, centerX - estBarWidth / 2)),
             });
             return;
           } catch {
@@ -1056,6 +1079,34 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     });
   }, [captureCurrentSelection]);
 
+  const handleAddSelectionToCoWriterContext = useCallback(() => {
+    if (!onAddHighlightedContextExcerpt) return;
+    const captured = captureCurrentSelection();
+    if (!captured) return;
+    onAddHighlightedContextExcerpt({
+      pageId: page.id,
+      pageTitle: page.title || 'Untitled Page',
+      text: captured.plainText,
+      contentHtml: captured.contentHtml,
+    });
+    setAddedContextFeedback(true);
+    if (addedContextTimerRef.current !== null) {
+      window.clearTimeout(addedContextTimerRef.current);
+    }
+    addedContextTimerRef.current = window.setTimeout(() => {
+      addedContextTimerRef.current = null;
+      setAddedContextFeedback(false);
+    }, 1800);
+  }, [captureCurrentSelection, onAddHighlightedContextExcerpt, page.id, page.title]);
+
+  useEffect(() => {
+    return () => {
+      if (addedContextTimerRef.current !== null) {
+        window.clearTimeout(addedContextTimerRef.current);
+      }
+    };
+  }, []);
+
   const openManageSnippetsModal = useCallback(() => {
     setOpenRibbonMenu(null);
     setSnippetModalState({
@@ -1297,6 +1348,8 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         currentPage: page,
         useFullWikiContext,
         contextPageIds: pinnedContextPageIds,
+        contextSnippetIds: pinnedContextSnippetIds,
+        contextExcerpts: pinnedContextExcerpts,
         model: effectiveAiModel,
       });
       if (result.tokenUsageSummary) {
@@ -3163,13 +3216,19 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                   </div>
                 )}
 
-                {onChangePinnedContextPageIds && (
+                {(onChangePinnedContextPageIds || onChangePinnedContextSnippetIds) && (
                   <div className="mb-2.5">
                     <ContextPagesSelector
                       allPages={allPages}
                       currentPageId={page.id}
                       selectedPageIds={pinnedContextPageIds}
-                      onChangeSelectedIds={onChangePinnedContextPageIds}
+                      onChangeSelectedIds={onChangePinnedContextPageIds || (() => {})}
+                      snippets={snippets}
+                      selectedSnippetIds={pinnedContextSnippetIds}
+                      onChangeSelectedSnippetIds={onChangePinnedContextSnippetIds}
+                      pinnedExcerpts={pinnedContextExcerpts}
+                      onRemovePinnedExcerpt={onRemovePinnedContextExcerpt}
+                      onClearPinnedExcerpts={onClearPinnedContextExcerpts}
                       disabled={inlineLoading}
                       compact
                     />
@@ -3296,7 +3355,13 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                         Context used:{' '}
                         {diffPreview.matchedSources
                           .map((s) =>
-                            s.reason === 'pinned-context' ? `${s.title} (pinned)` : s.title
+                            s.reason === 'pinned-context'
+                              ? `${s.title} (pinned)`
+                              : s.reason === 'pinned-snippet'
+                                ? `Snippet: ${s.title}`
+                                : s.reason === 'pinned-excerpt'
+                                  ? `Excerpt: ${s.title}`
+                                  : s.title
                           )
                           .join(' · ')}
                       </div>
@@ -3361,21 +3426,48 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         </div>
       )}
 
-      {/* Floating Text-Selection Formatting Toolbar + "Ask AI" Button */}
-      {editable && selectionBarPos && !inlinePromptOpen && (
+      {/* Floating Text-Selection Toolbar (Edit mode: AI + context + snippet + formatting; View Only: Add to Context + Save Snippet) */}
+      {selectionBarPos && !inlinePromptOpen && (editable || onAddHighlightedContextExcerpt) && (
         <div
           style={{ top: selectionBarPos.top, left: selectionBarPos.left }}
           onMouseDown={(e) => e.preventDefault()}
-          className="absolute z-30 flex items-center gap-0.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] shadow-lg px-1.5 py-1"
+          className="absolute z-30 flex flex-wrap items-center gap-0.5 max-w-[calc(100%-24px)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] shadow-lg px-1.5 py-1"
         >
-          <button
-            type="button"
-            onClick={() => openInlineAskGemini()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] transition-colors whitespace-nowrap shrink-0 mr-1"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Ask AI</span>
-          </button>
+          {editable && (
+            <button
+              type="button"
+              onClick={() => openInlineAskGemini()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] transition-colors whitespace-nowrap shrink-0 mr-1"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Ask AI</span>
+            </button>
+          )}
+
+          {onAddHighlightedContextExcerpt && (
+            <button
+              type="button"
+              onClick={handleAddSelectionToCoWriterContext}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                addedContextFeedback
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Pin highlighted text as reference context in AI Co-Writer"
+            >
+              {addedContextFeedback ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Added to Context</span>
+                </>
+              ) : (
+                <>
+                  <Quote className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Add to Context</span>
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
@@ -3387,7 +3479,9 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <span>Save Snippet</span>
           </button>
 
-          <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+          {editable && (
+            <>
+              <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
 
           <button
             type="button"
@@ -3459,8 +3553,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             }`}
             title="Heading 2"
           >
-            <Heading2 className="w-3.5 h-3.5" />
-          </button>
+                <Heading2 className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
         </div>
       )}
 

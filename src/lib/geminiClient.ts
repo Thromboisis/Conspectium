@@ -2,6 +2,7 @@ import { getAuthHeaders } from './storageService';
 import type {
   ActiveAiConfigInfo,
   AiChatSession,
+  AiContextExcerpt,
   AiInlineHistoryEntry,
   AiLookupMode,
   AiTokenUsage,
@@ -44,6 +45,8 @@ export async function sendAiChat(params: {
   lookupMode?: AiLookupMode;
   approvedPageIds?: string[];
   contextPageIds?: string[];
+  contextSnippetIds?: string[];
+  contextExcerpts?: AiContextExcerpt[];
   skipLookup?: boolean;
   model?: string;
 }): Promise<AiChatResponse> {
@@ -61,6 +64,8 @@ export async function sendAiChat(params: {
       lookupMode: params.lookupMode || 'ask-first',
       approvedPageIds: params.approvedPageIds,
       contextPageIds: params.contextPageIds,
+      contextSnippetIds: params.contextSnippetIds,
+      contextExcerpts: params.contextExcerpts,
       skipLookup: params.skipLookup,
       model: params.model || undefined,
     }),
@@ -115,6 +120,8 @@ export async function requestAiInlineRewrite(params: {
   currentPage: WikiPage | null;
   useFullWikiContext: boolean;
   contextPageIds?: string[];
+  contextSnippetIds?: string[];
+  contextExcerpts?: AiContextExcerpt[];
   model?: string;
 }): Promise<AiInlineResponse> {
   const response = await fetch('/api/ai/inline', {
@@ -128,6 +135,8 @@ export async function requestAiInlineRewrite(params: {
       currentPageTitle: params.currentPage?.title || 'Untitled Page',
       useFullWikiContext: params.useFullWikiContext,
       contextPageIds: params.contextPageIds,
+      contextSnippetIds: params.contextSnippetIds,
+      contextExcerpts: params.contextExcerpts,
       model: params.model || undefined,
     }),
   });

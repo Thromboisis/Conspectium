@@ -1,4 +1,11 @@
-import type { RequestedLookupPage, WikiPage } from '../src/types/wiki';
+import type {
+  AiContextExcerpt,
+  ContextualSourceMatch,
+  RequestedLookupPage,
+  WikiPage,
+  WikiSnippet,
+} from '../src/types/wiki';
+export type { ContextualSourceMatch };
 import type { LoreIndexFile } from './summaryIndex';
 
 const STOP_WORDS = new Set([
@@ -15,15 +22,6 @@ const STOP_WORDS = new Set([
   'will', 'with', 'would', 'you', 'your', 'yours', 'please', 'create', 'make', 'write', 'draft',
   'page', 'wiki', 'table', 'lore', 'expand', 'rewrite', 'add', 'using', 'based',
 ]);
-
-export interface ContextualSourceMatch {
-  id: string;
-  title: string;
-  icon: string;
-  path: string;
-  score: number;
-  reason: 'current-page' | 'pinned-context' | 'direct-match' | 'linked-neighbor' | 'ai-requested';
-}
 
 export interface ContextualRetrievalResult {
   contextBlock: string;
@@ -73,6 +71,7 @@ function escapeRegex(value: string): string {
 const CURRENT_PAGE_MAX_CHARS = 150000;
 const PINNED_PAGE_MAX_CHARS = 25000;
 const PINNED_TOTAL_MAX_CHARS = 55000;
+const PINNED_EXTRA_MAX_CHARS = 45000;
 const REQUESTED_PAGE_MAX_CHARS = 25000;
 const REQUESTED_TOTAL_MAX_CHARS = 60000;
 
@@ -255,6 +254,90 @@ export function resolveMentionedPageIds(
   return matchedIds.slice(0, 5);
 }
 
+function appendPinnedSnippetsAndExcerpts(params: {
+  parts: string[];
+  matchedSources: ContextualSourceMatch[];
+  allSnippets?: WikiSnippet[];
+  pinnedContextSnippetIds?: string[];
+  pinnedContextExcerpts?: AiContextExcerpt[];
+}): void {
+  const {
+    parts,
+    matchedSources,
+    allSnippets = [],
+    pinnedContextSnippetIds = [],
+    pinnedContextExcerpts = [],
+  } = params;
+
+  let remainingExtraBudget = PINNED_EXTRA_MAX_CHARS;
+
+  const uniqueSnippetIds = Array.from(new Set(pinnedContextSnippetIds))
+    .filter((id) => typeof id === 'string' && id.trim().length > 0)
+    .slice(0, 5);
+  if (uniqueSnippetIds.length > 0 && allSnippets.length > 0) {
+    const snippetById = new Map(allSnippets.map((s) => [s.id, s]));
+    const snippetBlocks: string[] = [];
+    for (const snippetId of uniqueSnippetIds) {
+      if (remainingExtraBudget <= 200) break;
+      const snippet = snippetById.get(snippetId);
+      if (!snippet) continue;
+      const rawText = htmlToStructuredAiText(snippet.contentHtml, snippet.plainText || '');
+      if (!rawText) continue;
+      const take = Math.min(rawText.length, PINNED_PAGE_MAX_CHARS, remainingExtraBudget);
+      const body = truncateWithNotice(rawText, take);
+      const desc = snippet.description?.trim() ? ` (${snippet.description.trim()})` : '';
+      snippetBlocks.push(`--- [Snippet: ${snippet.name}${desc}] ---\n${body}`);
+      remainingExtraBudget -= take;
+      matchedSources.push({
+        id: snippet.id,
+        title: snippet.name,
+        icon: '🔖',
+        path: `Snippet / ${snippet.name}`,
+        score: 100,
+        reason: 'pinned-snippet',
+      });
+    }
+    if (snippetBlocks.length > 0) {
+      parts.push(
+        `=== PINNED REFERENCE SNIPPETS (USE & APPLY AS CONTEXT) ===\n${snippetBlocks.join('\n\n')}`
+      );
+    }
+  }
+
+  const validExcerpts = pinnedContextExcerpts
+    .filter((ex) => ex && typeof ex.text === 'string' && (ex.text.trim() || ex.contentHtml?.trim()))
+    .slice(0, 5);
+  if (validExcerpts.length > 0 && remainingExtraBudget > 200) {
+    const excerptBlocks: string[] = [];
+    for (const excerpt of validExcerpts) {
+      if (remainingExtraBudget <= 200) break;
+      const rawText = htmlToStructuredAiText(excerpt.contentHtml, excerpt.text || '');
+      if (!rawText) continue;
+      const take = Math.min(rawText.length, PINNED_PAGE_MAX_CHARS, remainingExtraBudget);
+      const body = truncateWithNotice(rawText, take);
+      const sourceLabel = excerpt.pageTitle?.trim()
+        ? `Highlighted excerpt from "${excerpt.pageTitle.trim()}"`
+        : excerpt.label?.trim() || 'Highlighted excerpt';
+      excerptBlocks.push(`--- [${sourceLabel}] ---\n${body}`);
+      remainingExtraBudget -= take;
+      matchedSources.push({
+        id: excerpt.id,
+        title: excerpt.label?.trim() || sourceLabel,
+        icon: '❝',
+        path: sourceLabel,
+        score: 100,
+        reason: 'pinned-excerpt',
+        pageId: excerpt.pageId,
+      });
+    }
+    if (excerptBlocks.length > 0) {
+      parts.push(
+        `=== PINNED HIGHLIGHTED EXCERPTS (AUTHOR-SELECTED TEXT CONTEXT) ===\n${excerptBlocks.join('\n\n')}`
+      );
+    }
+  }
+}
+
 /**
  * Summary-First Context Builder for the Two-Step AI Lookup Workflow.
  * Pass 1 sends only the currently open page + any pinned reference pages + compact summarized index.
@@ -266,6 +349,9 @@ export function buildSummaryFirstContext(params: {
   loreIndex: LoreIndexFile;
   useFullWikiContext: boolean;
   pinnedContextPageIds?: string[];
+  allSnippets?: WikiSnippet[];
+  pinnedContextSnippetIds?: string[];
+  pinnedContextExcerpts?: AiContextExcerpt[];
   requestedFullPageIds?: string[];
   maxFullPageChars?: number;
   maxTotalFullChars?: number;
@@ -276,6 +362,9 @@ export function buildSummaryFirstContext(params: {
     loreIndex,
     useFullWikiContext,
     pinnedContextPageIds = [],
+    allSnippets = [],
+    pinnedContextSnippetIds = [],
+    pinnedContextExcerpts = [],
     requestedFullPageIds = [],
     maxFullPageChars = REQUESTED_PAGE_MAX_CHARS,
     maxTotalFullChars = REQUESTED_TOTAL_MAX_CHARS,
@@ -338,6 +427,14 @@ export function buildSummaryFirstContext(params: {
         );
       }
     }
+
+    appendPinnedSnippetsAndExcerpts({
+      parts,
+      matchedSources,
+      allSnippets,
+      pinnedContextSnippetIds,
+      pinnedContextExcerpts,
+    });
 
     const contextBlock = parts.join('\n\n');
     return {
@@ -461,6 +558,14 @@ export function buildSummaryFirstContext(params: {
     }
   }
 
+  appendPinnedSnippetsAndExcerpts({
+    parts,
+    matchedSources,
+    allSnippets,
+    pinnedContextSnippetIds,
+    pinnedContextExcerpts,
+  });
+
   const contextBlock = parts.join('\n\n');
   return {
     contextBlock,
@@ -578,6 +683,9 @@ export function buildLocalContextualWikiContext(params: {
   loreIndex?: LoreIndexFile;
   useContextualWikiSearch: boolean;
   pinnedContextPageIds?: string[];
+  allSnippets?: WikiSnippet[];
+  pinnedContextSnippetIds?: string[];
+  pinnedContextExcerpts?: AiContextExcerpt[];
   omitCurrentPage?: boolean;
   maxPages?: number;
   maxContextChars?: number;
@@ -590,6 +698,9 @@ export function buildLocalContextualWikiContext(params: {
     loreIndex,
     useContextualWikiSearch,
     pinnedContextPageIds = [],
+    allSnippets = [],
+    pinnedContextSnippetIds = [],
+    pinnedContextExcerpts = [],
     omitCurrentPage = false,
     maxPages = 6,
     maxContextChars = 32000,
@@ -654,6 +765,13 @@ export function buildLocalContextualWikiContext(params: {
       );
       matchedSources.push(...pinnedSources);
     }
+    appendPinnedSnippetsAndExcerpts({
+      parts,
+      matchedSources,
+      allSnippets,
+      pinnedContextSnippetIds,
+      pinnedContextExcerpts,
+    });
     const block = parts.join('\n\n');
     return {
       contextBlock: block,
@@ -850,6 +968,14 @@ export function buildLocalContextualWikiContext(params: {
       `=== RELEVANT WIKI ARTICLES (Selected via local contextual search: ${excerptBlocks.length} of ${allPages.length} pages) ===\n${excerptBlocks.join('\n\n')}`
     );
   }
+
+  appendPinnedSnippetsAndExcerpts({
+    parts,
+    matchedSources,
+    allSnippets,
+    pinnedContextSnippetIds,
+    pinnedContextExcerpts,
+  });
 
   const contextBlock = parts.join('\n\n');
   return {

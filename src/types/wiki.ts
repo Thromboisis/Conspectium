@@ -363,7 +363,25 @@ export interface ContextualSourceMatch {
   icon: string;
   path: string;
   score: number;
-  reason: 'current-page' | 'pinned-context' | 'direct-match' | 'linked-neighbor' | 'ai-requested';
+  reason:
+    | 'current-page'
+    | 'pinned-context'
+    | 'pinned-snippet'
+    | 'pinned-excerpt'
+    | 'direct-match'
+    | 'linked-neighbor'
+    | 'ai-requested';
+  pageId?: string;
+}
+
+export interface AiContextExcerpt {
+  id: string;
+  label: string;
+  pageId?: string;
+  pageTitle?: string;
+  text: string;
+  contentHtml?: string;
+  createdAt: number;
 }
 
 export interface RequestedLookupPage {
