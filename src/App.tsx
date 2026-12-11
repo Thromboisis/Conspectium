@@ -2090,7 +2090,7 @@ export default function App() {
   const charCount = trimmedPlainText.length;
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex cx-canvas">
+    <div className="h-dvh w-screen overflow-hidden flex cx-canvas">
       <Sidebar
         key={projectKey || 'default'}
         projectKey={projectKey}
@@ -2521,22 +2521,6 @@ export default function App() {
           await handleCreatePage(parentId, 'page', { title, icon, contentHtml });
         }}
       />
-
-      <button
-        type="button"
-        onClick={() => setAiPanelOpen(true)}
-        aria-hidden={aiPanelOpen}
-        tabIndex={aiPanelOpen ? -1 : 0}
-        className={`fixed bottom-5 right-5 z-30 xl:hidden inline-flex items-center gap-2 px-4 py-3 rounded-full cx-accent-btn text-xs font-semibold shadow-lg min-h-[46px] transition-[opacity,transform] duration-200 ease-in-out motion-reduce:transition-none ${
-          aiPanelOpen
-            ? 'opacity-0 translate-y-2 scale-95 pointer-events-none'
-            : 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
-        }`}
-        aria-label="Open AI Co-Writer"
-      >
-        <Sparkles className="w-4 h-4" />
-        <span>AI Co-Writer</span>
-      </button>
 
       <RevisionHistoryModal
         open={historyModalOpen}

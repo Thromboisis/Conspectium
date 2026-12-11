@@ -204,7 +204,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   const [newPageParentId, setNewPageParentId] = useState('');
   const [creatingBusy, setCreatingBusy] = useState(false);
 
-  const scrollEndRef = useRef<HTMLDivElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const loadHistory = useCallback(async () => {
@@ -247,9 +247,10 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   );
 
   useEffect(() => {
-    if (activeTab === 'chat') {
-      scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
+    if (activeTab !== 'chat') return;
+    const el = chatScrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [messages, loading, error, activeTab]);
 
   useEffect(() => {
@@ -705,7 +706,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         aria-hidden={!open}
         inert={!open ? true : undefined}
         style={{ '--ai-panel-width': `${desktopWidth}px` } as React.CSSProperties}
-        className={`fixed inset-y-0 right-0 z-50 w-[92vw] max-w-[420px] h-full xl:relative xl:inset-auto xl:z-auto xl:max-w-none xl:shrink-0 xl:overflow-hidden xl:translate-x-0 motion-reduce:transition-none ${
+        className={`fixed inset-y-0 right-0 z-50 w-[92vw] max-w-[420px] h-dvh max-h-dvh overflow-hidden xl:h-full xl:max-h-none xl:relative xl:inset-auto xl:z-auto xl:max-w-none xl:shrink-0 xl:translate-x-0 motion-reduce:transition-none ${
           isResizing
             ? 'transition-none'
             : 'transition-[transform,width,opacity] duration-300 ease-in-out'
@@ -715,7 +716,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
             : 'translate-x-full opacity-0 pointer-events-none xl:w-0'
         }`}
       >
-        <aside className="relative w-full xl:w-[var(--ai-panel-width)] h-full flex flex-col bg-[#f6f8fa] dark:bg-[#161b22] border-l border-slate-200 dark:border-slate-800/90 shadow-2xl xl:shadow-none">
+        <aside className="relative w-full xl:w-[var(--ai-panel-width)] h-full min-h-0 overflow-hidden flex flex-col bg-[#f6f8fa] dark:bg-[#161b22] border-l border-slate-200 dark:border-slate-800/90 shadow-2xl xl:shadow-none">
           <div
             role="separator"
             aria-orientation="vertical"
@@ -759,7 +760,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           </div>
 
         {/* Header */}
-        <div className="cx-ai-hdr px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="cx-ai-hdr shrink-0 px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[#1a73e8] dark:text-blue-400 shrink-0" />
@@ -801,7 +802,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         {/* Panel Body Wrapper (allows expanded prompt editor to fill full space below header) */}
         <div className="relative flex-1 min-h-0 flex flex-col">
         {/* Mode Tabs: Chat vs History */}
-        <div className="cx-ai-tabs px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-[#0d1117]/40">
+        <div className="cx-ai-tabs shrink-0 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-[#0d1117]/40">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
             <button
               type="button"
@@ -903,7 +904,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
             </div>
 
             {/* History List */}
-            <div className="cx-ai-scroll flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+            <div className="cx-ai-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 space-y-2.5">
               {historyError && (
                 <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
                   {historyError}
@@ -1210,7 +1211,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         ) : (
         <>
         {/* Model Selector & Context Controls */}
-        <div className="cx-ai-controls px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
+        <div className="cx-ai-controls shrink-0 max-h-[36dvh] overflow-y-auto overscroll-contain px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
           {availableModels.length > 0 && (
             <div className="pb-2.5 border-b border-slate-200/80 dark:border-slate-800/80 space-y-1">
               <div className="flex items-center justify-between gap-2">
@@ -1402,7 +1403,10 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         </div>
 
         {/* Chat Transcript */}
-        <div className="cx-ai-scroll flex-1 overflow-y-auto px-4 py-4 space-y-4">
+        <div
+          ref={chatScrollRef}
+          className="cx-ai-scroll flex-1 min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-4"
+        >
           {messages.length === 0 ? (
             <div className="space-y-4 pt-2">
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1532,7 +1536,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
               return (
                 <div
                   key={msg.id}
-                  className={`rounded-xl p-3.5 text-xs leading-relaxed ${
+                  className={`rounded-xl p-3.5 text-xs leading-relaxed min-w-0 break-words ${
                     isUser
                       ? 'bg-[#1a73e8] text-white ml-6'
                       : 'bg-white dark:bg-[#0d1117] border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200'
@@ -1820,7 +1824,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
             </div>
           )}
 
-          <div ref={scrollEndRef} />
+          <div className="h-px shrink-0" />
         </div>
 
         {/* Composer */}
@@ -1832,7 +1836,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           className={
             composerExpanded
               ? 'absolute inset-0 z-30 flex flex-col gap-2.5 p-3.5 bg-white dark:bg-[#0d1117]'
-              : 'cx-ai-composer p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1117]'
+              : 'cx-ai-composer shrink-0 p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1117]'
           }
         >
           {composerExpanded && (
