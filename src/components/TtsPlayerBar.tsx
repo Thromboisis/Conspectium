@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Download,
@@ -6,6 +6,8 @@ import {
   Loader2,
   Pause,
   Play,
+  RotateCcw,
+  RotateCw,
   Square,
   Volume2,
   X,
@@ -26,23 +28,49 @@ export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
   cacheSummary,
   onOpenAudioHistory,
 }) => {
+  const [scrubValue, setScrubValue] = useState<number | null>(null);
+
+  useEffect(() => {
+    setScrubValue(null);
+  }, [tts.activeSourceId, tts.chunkIndex, tts.status]);
+
+  useEffect(() => {
+    if (scrubValue === null) return;
+    const clearScrub = () => setScrubValue(null);
+    window.addEventListener('pointerup', clearScrub);
+    window.addEventListener('pointercancel', clearScrub);
+    window.addEventListener('touchend', clearScrub);
+    return () => {
+      window.removeEventListener('pointerup', clearScrub);
+      window.removeEventListener('pointercancel', clearScrub);
+      window.removeEventListener('touchend', clearScrub);
+    };
+  }, [scrubValue !== null]);
+
   if (tts.status === 'idle') return null;
 
   const isLoading = tts.status === 'loading';
   const isPlaying = tts.status === 'playing';
   const isPaused = tts.status === 'paused';
   const isError = tts.status === 'error';
-  const canSeek =
-    (isPlaying || isPaused) &&
-    Number.isFinite(tts.duration) &&
-    tts.duration > 0 &&
-    (tts.chunkCount <= 1 || tts.isPlayingFromCache);
+  const isActiveTransport = isPlaying || isPaused;
+  const effectiveDuration =
+    Number.isFinite(tts.duration) && tts.duration > 0 ? tts.duration : 0;
+  const canSeek = isActiveTransport && effectiveDuration > 0;
+  const displayTime =
+    scrubValue !== null
+      ? Math.max(0, Math.min(effectiveDuration || scrubValue, scrubValue))
+      : Math.max(0, Math.min(effectiveDuration || tts.currentTime, tts.currentTime));
+  const progressPct =
+    effectiveDuration > 0
+      ? Math.max(0, Math.min(100, (displayTime / effectiveDuration) * 100))
+      : 0;
 
   return (
     <div
       role="region"
       aria-label="Read aloud audio player"
-      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,600px)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-[#161b22]/95 backdrop-blur-md shadow-2xl px-3.5 py-2.5 flex flex-col gap-2"
+      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[60] w-[min(94vw,620px)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-[#161b22]/95 backdrop-blur-md shadow-2xl px-3.5 py-2.5 flex flex-col gap-2"
     >
       <div className="flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -151,7 +179,33 @@ export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
             />
           )}
 
-          {(isPlaying || isPaused) && (
+          <button
+            type="button"
+            onClick={isError ? tts.clearError : tts.stop}
+            aria-label={isError ? 'Dismiss audio error' : 'Stop read aloud'}
+            title={isError ? 'Dismiss' : 'Stop'}
+            className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors min-h-[34px] min-w-[34px] flex items-center justify-center"
+          >
+            {isError ? <X className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5 fill-current" />}
+          </button>
+        </div>
+      </div>
+
+      {isActiveTransport && (
+        <div className="flex items-center gap-1.5 sm:gap-2 pt-0.5">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={!canSeek}
+              onClick={() => tts.seekBy(-10)}
+              aria-label="Jump backward 10 seconds"
+              title="Back 10 seconds"
+              className="inline-flex items-center gap-0.5 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold font-mono tabular-nums text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors min-h-[34px]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>10s</span>
+            </button>
+
             <button
               type="button"
               onClick={tts.togglePauseResume}
@@ -165,34 +219,62 @@ export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
                 <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
               )}
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={isError ? tts.clearError : tts.stop}
-            aria-label={isError ? 'Dismiss audio error' : 'Stop read aloud'}
-            title={isError ? 'Dismiss' : 'Stop'}
-            className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors min-h-[34px] min-w-[34px] flex items-center justify-center"
-          >
-            {isError ? <X className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5 fill-current" />}
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              disabled={!canSeek}
+              onClick={() => tts.seekBy(10)}
+              aria-label="Jump forward 10 seconds"
+              title="Forward 10 seconds"
+              className="inline-flex items-center gap-0.5 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold font-mono tabular-nums text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors min-h-[34px]"
+            >
+              <span>10s</span>
+              <RotateCw className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
-      {canSeek && (
-        <div className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-          <span className="w-8 text-right shrink-0">{formatAudioDuration(tts.currentTime)}</span>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(0.1, tts.duration)}
-            step={0.1}
-            value={Math.min(tts.currentTime, tts.duration)}
-            onChange={(e) => tts.seekTo(Number(e.target.value))}
-            aria-label="Seek audio playback"
-            className="flex-1 h-1.5 accent-[#1a73e8] cursor-pointer"
-          />
-          <span className="w-8 shrink-0">{formatAudioDuration(tts.duration)}</span>
+          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 w-9 text-right shrink-0">
+            {formatAudioDuration(displayTime)}
+          </span>
+
+          <div className="relative flex-1 h-7 flex items-center group">
+            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700/80 overflow-hidden pointer-events-none">
+              <div
+                className="h-full bg-[#1a73e8] dark:bg-blue-400 transition-[width] duration-75"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+            {canSeek && (
+              <div
+                className="w-3.5 h-3.5 rounded-full bg-[#1a73e8] dark:bg-blue-400 shadow ring-2 ring-white dark:ring-[#161b22] absolute -translate-x-1/2 pointer-events-none transition-transform group-hover:scale-110"
+                style={{ left: `${progressPct}%` }}
+              />
+            )}
+            <input
+              type="range"
+              disabled={!canSeek}
+              min={0}
+              max={Math.max(0.1, effectiveDuration)}
+              step={0.1}
+              value={displayTime}
+              onPointerDown={() => setScrubValue(displayTime)}
+              onTouchStart={() => setScrubValue(displayTime)}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setScrubValue(next);
+                tts.seekTo(next);
+              }}
+              onPointerUp={() => setScrubValue(null)}
+              onTouchEnd={() => setScrubValue(null)}
+              onBlur={() => setScrubValue(null)}
+              aria-label="Scrub audio playback position"
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default"
+            />
+          </div>
+
+          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 w-9 shrink-0">
+            {effectiveDuration > 0 ? formatAudioDuration(effectiveDuration) : '--:--'}
+          </span>
         </div>
       )}
 
@@ -232,3 +314,4 @@ export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
     </div>
   );
 };
+

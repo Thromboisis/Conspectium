@@ -62,6 +62,7 @@ export interface UseWikiTtsReturn {
   readText: (req: TtsReadRequest) => Promise<void>;
   playCachedEntry: (entry: TtsCachedAudioEntry, sourceId?: string) => Promise<void>;
   seekTo: (seconds: number) => void;
+  seekBy: (deltaSeconds: number) => void;
   previewVoice: (voiceId: string) => Promise<void>;
   togglePauseResume: () => void;
   stop: () => void;
@@ -135,6 +136,7 @@ export function useWikiTts(
   const sessionRunIdRef = useRef<number>(0);
   const sampleRunIdRef = useRef<number>(0);
   const activeBatchIdRef = useRef<string | null>(null);
+  const durationRef = useRef<number>(0);
 
   const revokeMainObjectUrl = useCallback(() => {
     if (activeObjectUrlRef.current) {
@@ -171,6 +173,7 @@ export function useWikiTts(
         audioRef.current = null;
       }
       revokeMainObjectUrl();
+      durationRef.current = 0;
       setCurrentTime(0);
       setDuration(0);
       if (!keepError) {
@@ -228,11 +231,19 @@ export function useWikiTts(
     const syncDuration = () => {
       if (sessionRunIdRef.current !== runId) return;
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        durationRef.current = audio.duration;
         setDuration(audio.duration);
+      } else if (audio.seekable && audio.seekable.length > 0) {
+        const end = audio.seekable.end(audio.seekable.length - 1);
+        if (Number.isFinite(end) && end > 0) {
+          durationRef.current = end;
+          setDuration(end);
+        }
       }
     };
     audio.onloadedmetadata = syncDuration;
     audio.ondurationchange = syncDuration;
+    audio.oncanplay = syncDuration;
     audio.ontimeupdate = () => {
       if (sessionRunIdRef.current !== runId) return;
       setCurrentTime(Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
@@ -260,6 +271,7 @@ export function useWikiTts(
       setActiveVoiceId(entry.voiceId || selectedVoiceId);
       setChunkCount(1);
       setChunkIndex(1);
+      durationRef.current = entry.durationSec || 0;
       setDuration(entry.durationSec || 0);
       setCurrentTime(0);
       setError(null);
@@ -605,10 +617,32 @@ export function useWikiTts(
     ]
   );
 
+  const getEffectiveAudioDuration = (audio: HTMLAudioElement): number => {
+    if (Number.isFinite(audio.duration) && audio.duration > 0) return audio.duration;
+    if (audio.seekable && audio.seekable.length > 0) {
+      const end = audio.seekable.end(audio.seekable.length - 1);
+      if (Number.isFinite(end) && end > 0) return end;
+    }
+    return durationRef.current > 0 ? durationRef.current : 0;
+  };
+
   const seekTo = useCallback((seconds: number) => {
     const audio = audioRef.current;
-    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
-    const clamped = Math.max(0, Math.min(audio.duration, seconds));
+    if (!audio) return;
+    const maxDuration = getEffectiveAudioDuration(audio);
+    if (maxDuration <= 0) return;
+    const clamped = Math.max(0, Math.min(maxDuration, seconds));
+    audio.currentTime = clamped;
+    setCurrentTime(clamped);
+  }, []);
+
+  const seekBy = useCallback((deltaSeconds: number) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const maxDuration = getEffectiveAudioDuration(audio);
+    if (maxDuration <= 0) return;
+    const baseTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    const clamped = Math.max(0, Math.min(maxDuration, baseTime + deltaSeconds));
     audio.currentTime = clamped;
     setCurrentTime(clamped);
   }, []);
@@ -729,6 +763,7 @@ export function useWikiTts(
     readText,
     playCachedEntry,
     seekTo,
+    seekBy,
     previewVoice,
     togglePauseResume,
     stop,
