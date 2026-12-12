@@ -54,11 +54,17 @@ export interface UseWikiTtsReturn {
   currentTime: number;
   duration: number;
   error: string | null;
+  cacheNotice: string | null;
   sessionTokenUsage: AiTokenUsage | null;
   activeCacheEntry: TtsCachedAudioEntry | null;
   isPlayingFromCache: boolean;
   sampleVoiceState: { voiceId: string; status: 'loading' | 'playing' } | null;
   sampleError: string | null;
+  findCachedMatch: (params: {
+    kind: TtsCacheKind;
+    contentHash: string;
+    pageId?: string | null;
+  }) => TtsCachedAudioEntry | null;
   readText: (req: TtsReadRequest) => Promise<void>;
   playCachedEntry: (entry: TtsCachedAudioEntry, sourceId?: string) => Promise<void>;
   seekTo: (seconds: number) => void;
@@ -119,6 +125,7 @@ export function useWikiTts(
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const [sessionTokenUsage, setSessionTokenUsage] = useState<AiTokenUsage | null>(null);
   const [activeCacheEntry, setActiveCacheEntry] = useState<TtsCachedAudioEntry | null>(null);
   const [isPlayingFromCache, setIsPlayingFromCache] = useState<boolean>(false);
@@ -183,6 +190,7 @@ export function useWikiTts(
         setChunkIndex(0);
         setChunkCount(0);
         setError(null);
+        setCacheNotice(null);
         setSessionTokenUsage(null);
         setActiveCacheEntry(null);
         setIsPlayingFromCache(false);
@@ -197,6 +205,7 @@ export function useWikiTts(
 
   const clearError = useCallback(() => {
     setError(null);
+    setCacheNotice(null);
     if (status === 'error') {
       setStatus('idle');
       setActiveSourceId(null);
@@ -331,6 +340,26 @@ export function useWikiTts(
     ]
   );
 
+  const findCachedMatch = useCallback(
+    (params: {
+      kind: TtsCacheKind;
+      contentHash: string;
+      pageId?: string | null;
+    }): TtsCachedAudioEntry | null => {
+      if (!ttsCacheSummary?.entries?.length || !params.contentHash) return null;
+      return (
+        ttsCacheSummary.entries.find((e) => {
+          if (e.contentHash !== params.contentHash || e.voiceId !== selectedVoiceId) return false;
+          if (params.kind === 'page') {
+            return e.kind === 'page' && e.pageId === params.pageId;
+          }
+          return e.kind === params.kind;
+        }) || null
+      );
+    },
+    [selectedVoiceId, ttsCacheSummary?.entries]
+  );
+
   const readText = useCallback(
     async (req: TtsReadRequest) => {
       // Clicking the same active playing/loading source toggles stop
@@ -355,18 +384,14 @@ export function useWikiTts(
       const chosenVoice = selectedVoiceId;
 
       // Instant local cache hit check: reuses cached MP4 at $0 cost
-      if (ttsCacheSummary?.entries?.length) {
-        const localMatch = ttsCacheSummary.entries.find((e) => {
-          if (e.contentHash !== resolvedHash || e.voiceId !== chosenVoice) return false;
-          if (resolvedKind === 'page') {
-            return e.kind === 'page' && e.pageId === req.pageId;
-          }
-          return e.kind === resolvedKind;
-        });
-        if (localMatch) {
-          await playCachedEntry(localMatch, req.sourceId);
-          return;
-        }
+      const localMatch = findCachedMatch({
+        kind: resolvedKind,
+        contentHash: resolvedHash,
+        pageId: req.pageId,
+      });
+      if (localMatch) {
+        await playCachedEntry(localMatch, req.sourceId);
+        return;
       }
 
       stopSampleAudio();
@@ -404,6 +429,7 @@ export function useWikiTts(
       setCurrentTime(0);
       setDuration(0);
       setError(null);
+      setCacheNotice(null);
       setSessionTokenUsage(null);
       setActiveCacheEntry(null);
       setIsPlayingFromCache(false);
@@ -412,128 +438,115 @@ export function useWikiTts(
       let accumulatedUsage: AiTokenUsage | undefined;
       let resolvedModel = ttsModel || '';
       let resolvedVoice = chosenVoice;
-      let finalized = false;
-      let nextPrefetchPromise: Promise<AiTtsResponse> | null = null;
-
       const textExcerpt = req.text.replace(/\s+/g, ' ').trim().slice(0, 320);
 
+      const handleChunkMetadata = (res: AiTtsResponse) => {
+        if (sessionRunIdRef.current !== runId) return;
+        if (res.model) resolvedModel = res.model;
+        if (res.voiceId) resolvedVoice = res.voiceId;
+        if (res.tokenUsage) {
+          accumulatedUsage = combineClientTokenUsage(accumulatedUsage, res.tokenUsage);
+          setSessionTokenUsage(accumulatedUsage || null);
+        }
+        if (res.tokenUsageSummary && onTokenUsageUpdated) {
+          onTokenUsageUpdated(res.tokenUsageSummary);
+        }
+        if (res.cacheEntry) {
+          setActiveCacheEntry(res.cacheEntry);
+        }
+        if (res.cacheSummary && onTtsCacheUpdated) {
+          onTtsCacheUpdated(res.cacheSummary);
+        }
+        if (res.cacheError) {
+          setCacheNotice(res.cacheError);
+        }
+      };
+
       try {
-        for (let idx = 0; idx < chunks.length; idx += 1) {
-          if (sessionRunIdRef.current !== runId) return;
-          setChunkIndex(idx + 1);
-          setStatus('loading');
+        const firstResult = await requestAiTextToSpeech({
+          text: chunks[0],
+          voiceId: chosenVoice,
+          sourceLabel: req.sourceLabel || req.label,
+          pageId: req.pageId,
+          pageTitle: req.pageTitle,
+          cacheKind: resolvedKind,
+          contentHash: resolvedHash,
+          promptText: req.promptText,
+          textExcerpt,
+          batchId,
+          chunkIndex: 0,
+          chunkCount: chunks.length,
+        });
 
-          const ttsResult = nextPrefetchPromise
-            ? await nextPrefetchPromise
-            : await requestAiTextToSpeech({
-                text: chunks[idx],
-                voiceId: chosenVoice,
-                sourceLabel: req.sourceLabel || req.label,
-                pageId: req.pageId,
-                pageTitle: req.pageTitle,
-                cacheKind: resolvedKind,
-                contentHash: resolvedHash,
-                promptText: req.promptText,
-                textExcerpt,
-                batchId,
-                chunkIndex: idx,
-                chunkCount: chunks.length,
-              });
+        if (sessionRunIdRef.current !== runId) return;
 
-          if (sessionRunIdRef.current !== runId) return;
-
-          if (ttsResult.model) resolvedModel = ttsResult.model;
-          if (ttsResult.voiceId) resolvedVoice = ttsResult.voiceId;
-
-          // Server cache hit on chunk 0: stream single cached MP4 file cleanly at $0 cost
-          if (ttsResult.cached && ttsResult.audioUrl) {
-            activeBatchIdRef.current = null;
-            setChunkCount(1);
-            setChunkIndex(1);
-            setIsPlayingFromCache(true);
-            setActiveCacheEntry(ttsResult.cacheEntry || null);
-            if (ttsResult.cacheSummary && onTtsCacheUpdated) {
-              onTtsCacheUpdated(ttsResult.cacheSummary);
-            }
-
-            const audio = new Audio(ttsResult.audioUrl);
-            audioRef.current = audio;
-            bindAudioElementProgress(audio, runId);
-
-            await new Promise<void>((resolve, reject) => {
-              audio.onended = () => resolve();
-              audio.onerror = () => reject(new Error('Could not play cached audio file.'));
-              audio
-                .play()
-                .then(() => {
-                  if (sessionRunIdRef.current === runId) {
-                    setStatus('playing');
-                  }
-                })
-                .catch((playErr) => {
-                  reject(
-                    playErr instanceof Error
-                      ? playErr
-                      : new Error('Playback blocked by browser audio policy.')
-                  );
-                });
-            });
-
-            if (sessionRunIdRef.current === runId) {
-              stopMainPlayback(false);
-            }
-            return;
+        // Server cache hit on chunk 0: stream single cached MP4 file cleanly at $0 cost
+        if (firstResult.cached && firstResult.audioUrl) {
+          activeBatchIdRef.current = null;
+          setChunkCount(1);
+          setChunkIndex(1);
+          setIsPlayingFromCache(true);
+          setActiveCacheEntry(firstResult.cacheEntry || null);
+          if (firstResult.model) resolvedModel = firstResult.model;
+          if (firstResult.voiceId) setActiveVoiceId(firstResult.voiceId);
+          if (firstResult.cacheSummary && onTtsCacheUpdated) {
+            onTtsCacheUpdated(firstResult.cacheSummary);
           }
 
-          if (ttsResult.tokenUsage) {
-            accumulatedUsage = combineClientTokenUsage(accumulatedUsage, ttsResult.tokenUsage);
-            setSessionTokenUsage(accumulatedUsage || null);
-          }
-          if (ttsResult.tokenUsageSummary && onTokenUsageUpdated) {
-            onTokenUsageUpdated(ttsResult.tokenUsageSummary);
-          }
+          const audio = new Audio(firstResult.audioUrl);
+          audioRef.current = audio;
+          bindAudioElementProgress(audio, runId);
 
-          if (ttsResult.cacheEntry) {
-            setActiveCacheEntry(ttsResult.cacheEntry);
-          }
-          if (ttsResult.cacheSummary && onTtsCacheUpdated) {
-            onTtsCacheUpdated(ttsResult.cacheSummary);
-          }
-
-          // Finalize multi-chunk batch into one MP4 as soon as the last chunk is generated
-          if (chunks.length > 1 && idx === chunks.length - 1 && batchId && !finalized) {
-            finalized = true;
-            activeBatchIdRef.current = null;
-            void finalizeAiTtsCacheRemote({
-              batchId,
-              chunkCount: chunks.length,
-              kind: resolvedKind,
-              label: req.sourceLabel || req.label,
-              promptText: req.promptText,
-              textExcerpt,
-              voiceId: resolvedVoice,
-              model: resolvedModel,
-              pageId: req.pageId,
-              pageTitle: req.pageTitle,
-              contentHash: resolvedHash,
-              tokenUsage: accumulatedUsage,
-            })
-              .then((res) => {
+          await new Promise<void>((resolve, reject) => {
+            audio.onended = () => resolve();
+            audio.onerror = () => reject(new Error('Could not play cached audio file.'));
+            audio
+              .play()
+              .then(() => {
                 if (sessionRunIdRef.current === runId) {
-                  setActiveCacheEntry(res.cacheEntry);
+                  setStatus('playing');
                 }
-                onTtsCacheUpdated?.(res.summary);
               })
-              .catch(() => {
-                // Non-fatal: current stream continues cleanly even if disk stitching fails
+              .catch((playErr) => {
+                reject(
+                  playErr instanceof Error
+                    ? playErr
+                    : new Error('Playback blocked by browser audio policy.')
+                );
               });
+          });
+
+          if (sessionRunIdRef.current === runId) {
+            stopMainPlayback(false);
+          }
+          return;
+        }
+
+        handleChunkMetadata(firstResult);
+
+        // For multi-chunk narrations, sequentially synthesize & stitch all remaining chunks
+        // immediately in the background so the full MP4 saves even while Part 1 is playing.
+        const chunkPromises: Array<Promise<AiTtsResponse>> = [Promise.resolve(firstResult)];
+        if (chunks.length > 1) {
+          const resolvers: Array<(val: AiTtsResponse) => void> = [];
+          const rejecters: Array<(err: Error) => void> = [];
+          for (let i = 1; i < chunks.length; i += 1) {
+            chunkPromises[i] = new Promise<AiTtsResponse>((resolve, reject) => {
+              resolvers[i] = resolve;
+              rejecters[i] = reject;
+            });
+            chunkPromises[i].catch(() => {});
           }
 
-          // Prefetch next chunk in the background while current chunk plays
-          nextPrefetchPromise =
-            idx + 1 < chunks.length
-              ? requestAiTextToSpeech({
-                  text: chunks[idx + 1],
+          void (async () => {
+            for (let i = 1; i < chunks.length; i += 1) {
+              if (sessionRunIdRef.current !== runId) {
+                rejecters[i](new Error('Playback stopped.'));
+                return;
+              }
+              try {
+                const res = await requestAiTextToSpeech({
+                  text: chunks[i],
                   voiceId: chosenVoice,
                   sourceLabel: req.sourceLabel || req.label,
                   pageId: req.pageId,
@@ -543,14 +556,72 @@ export function useWikiTts(
                   promptText: req.promptText,
                   textExcerpt,
                   batchId,
-                  chunkIndex: idx + 1,
+                  chunkIndex: i,
                   chunkCount: chunks.length,
-                }).catch(() => Promise.reject(new Error('Chunk synthesis failed')))
-              : null;
+                });
+                if (sessionRunIdRef.current !== runId) {
+                  rejecters[i](new Error('Playback stopped.'));
+                  return;
+                }
+                handleChunkMetadata(res);
+                if (res.cacheError) {
+                  setCacheNotice(res.cacheError);
+                }
+                resolvers[i](res);
+              } catch (chunkErr) {
+                const errObj =
+                  chunkErr instanceof Error ? chunkErr : new Error('Chunk synthesis failed.');
+                for (let j = i; j < chunks.length; j += 1) {
+                  rejecters[j]?.(errObj);
+                }
+                return;
+              }
+            }
 
-          if (nextPrefetchPromise) {
-            nextPrefetchPromise.catch(() => {});
-          }
+            if (sessionRunIdRef.current === runId && batchId) {
+              activeBatchIdRef.current = null;
+              try {
+                const finalizedRes = await finalizeAiTtsCacheRemote({
+                  batchId,
+                  chunkCount: chunks.length,
+                  kind: resolvedKind,
+                  label: req.sourceLabel || req.label,
+                  promptText: req.promptText,
+                  textExcerpt,
+                  voiceId: resolvedVoice,
+                  model: resolvedModel,
+                  pageId: req.pageId,
+                  pageTitle: req.pageTitle,
+                  contentHash: resolvedHash,
+                  tokenUsage: accumulatedUsage,
+                });
+                if (sessionRunIdRef.current === runId) {
+                  setActiveCacheEntry(finalizedRes.cacheEntry);
+                  if (finalizedRes.cacheError) {
+                    setCacheNotice(finalizedRes.cacheError);
+                  }
+                }
+                onTtsCacheUpdated?.(finalizedRes.summary);
+              } catch (finErr) {
+                if (sessionRunIdRef.current === runId) {
+                  setCacheNotice(
+                    finErr instanceof Error
+                      ? `Audio played, but caching failed: ${finErr.message}`
+                      : 'Audio played, but saving to disk cache failed.'
+                  );
+                }
+              }
+            }
+          })();
+        }
+
+        for (let idx = 0; idx < chunks.length; idx += 1) {
+          if (sessionRunIdRef.current !== runId) return;
+          setChunkIndex(idx + 1);
+          setStatus('loading');
+
+          const ttsResult = await chunkPromises[idx];
+          if (sessionRunIdRef.current !== runId) return;
 
           revokeMainObjectUrl();
           let playSrc = '';
@@ -602,6 +673,7 @@ export function useWikiTts(
     [
       activeSourceId,
       bindAudioElementProgress,
+      findCachedMatch,
       onTokenUsageUpdated,
       onTtsCacheUpdated,
       playCachedEntry,
@@ -611,7 +683,6 @@ export function useWikiTts(
       stopMainPlayback,
       stopSampleAudio,
       supported,
-      ttsCacheSummary,
       ttsModel,
       unsupportedReason,
     ]
@@ -755,11 +826,13 @@ export function useWikiTts(
     currentTime,
     duration,
     error,
+    cacheNotice,
     sessionTokenUsage,
     activeCacheEntry,
     isPlayingFromCache,
     sampleVoiceState,
     sampleError,
+    findCachedMatch,
     readText,
     playCachedEntry,
     seekTo,

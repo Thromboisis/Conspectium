@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   Cpu,
+  FileAudio,
   FileCheck2,
   FilePlus2,
   History,
@@ -1325,53 +1326,77 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                                 </>
                               )}
                             </button>
-                            {tts?.supported && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const speechText = prepareMarkdownForSpeech(
-                                    entry.rewrittenMarkdown
-                                  );
-                                  void tts.readText({
-                                    sourceId: `inline-hist:${entry.id}`,
-                                    label: 'Inline AI Output',
-                                    text: speechText,
-                                    sourceLabel: 'Inline AI Output',
-                                    pageId: entry.pageId,
-                                    pageTitle: entry.pageTitle,
-                                    cacheKind: 'inline-response',
-                                    contentHash: computeSpeechTextHash(speechText),
-                                    promptText: entry.instruction,
-                                  });
-                                }}
-                                title="Read this AI output aloud"
-                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                            {tts &&
+                              (() => {
+                                const speechText = prepareMarkdownForSpeech(
+                                  entry.rewrittenMarkdown
+                                );
+                                const speechHash = computeSpeechTextHash(speechText);
+                                const cachedAudio = tts.findCachedMatch({
+                                  kind: 'inline-response',
+                                  contentHash: speechHash,
+                                });
+                                if (!tts.supported && !cachedAudio) return null;
+                                const isActive =
                                   tts.activeSourceId === `inline-hist:${entry.id}` &&
-                                  (tts.status === 'playing' || tts.status === 'loading')
-                                    ? 'border-[#1a73e8] bg-[#1a73e8]/12 text-[#1a73e8] dark:text-blue-400'
-                                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                                }`}
-                              >
-                                {tts.activeSourceId === `inline-hist:${entry.id}` &&
-                                tts.status === 'loading' ? (
-                                  <>
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                    <span>Loading</span>
-                                  </>
-                                ) : tts.activeSourceId === `inline-hist:${entry.id}` &&
-                                  tts.status === 'playing' ? (
-                                  <>
-                                    <Square className="w-3 h-3 fill-current" />
-                                    <span>Stop</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Volume2 className="w-3 h-3" />
-                                    <span>Listen</span>
-                                  </>
-                                )}
-                              </button>
-                            )}
+                                  (tts.status === 'playing' ||
+                                    tts.status === 'loading' ||
+                                    tts.status === 'paused');
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void tts.readText({
+                                        sourceId: `inline-hist:${entry.id}`,
+                                        label: 'Inline AI Output',
+                                        text: speechText,
+                                        sourceLabel: 'Inline AI Output',
+                                        pageId: entry.pageId,
+                                        pageTitle: entry.pageTitle,
+                                        cacheKind: 'inline-response',
+                                        contentHash: speechHash,
+                                        promptText: entry.instruction,
+                                      });
+                                    }}
+                                    title={
+                                      cachedAudio
+                                        ? `Play cached ${cachedAudio.format.toUpperCase()} (${tts.selectedVoiceId}) at $0 cost`
+                                        : 'Read this AI output aloud'
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                                      isActive
+                                        ? 'border-[#1a73e8] bg-[#1a73e8]/12 text-[#1a73e8] dark:text-blue-400'
+                                        : cachedAudio
+                                          ? 'border-emerald-300 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40'
+                                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    {tts.activeSourceId === `inline-hist:${entry.id}` &&
+                                    tts.status === 'loading' ? (
+                                      <>
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                        <span>Loading</span>
+                                      </>
+                                    ) : tts.activeSourceId === `inline-hist:${entry.id}` &&
+                                      (tts.status === 'playing' || tts.status === 'paused') ? (
+                                      <>
+                                        <Square className="w-3 h-3 fill-current" />
+                                        <span>Stop</span>
+                                      </>
+                                    ) : cachedAudio ? (
+                                      <>
+                                        <FileAudio className="w-3 h-3" />
+                                        <span>Listen (cached)</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Volume2 className="w-3 h-3" />
+                                        <span>Listen</span>
+                                      </>
+                                    )}
+                                  </button>
+                                );
+                              })()}
                             {currentPage && (
                               <button
                                 type="button"
@@ -1891,63 +1916,87 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                           )}
                         </button>
 
-                        {tts?.supported && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const speechText = prepareMarkdownForSpeech(msg.content);
-                              let precedingPrompt: string | undefined;
-                              for (let idx = msgIdx - 1; idx >= 0; idx -= 1) {
-                                if (messages[idx]?.role === 'user' && messages[idx].content.trim()) {
-                                  precedingPrompt = messages[idx].content.trim();
-                                  break;
+                        {tts &&
+                          (() => {
+                            const speechText = prepareMarkdownForSpeech(msg.content);
+                            const speechHash = computeSpeechTextHash(speechText);
+                            const cachedAudio = tts.findCachedMatch({
+                              kind: 'chat-response',
+                              contentHash: speechHash,
+                            });
+                            if (!tts.supported && !cachedAudio) return null;
+                            const isActive =
+                              tts.activeSourceId === `chat-msg:${msg.id}` &&
+                              (tts.status === 'playing' ||
+                                tts.status === 'loading' ||
+                                tts.status === 'paused');
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  let precedingPrompt: string | undefined;
+                                  for (let idx = msgIdx - 1; idx >= 0; idx -= 1) {
+                                    if (
+                                      messages[idx]?.role === 'user' &&
+                                      messages[idx].content.trim()
+                                    ) {
+                                      precedingPrompt = messages[idx].content.trim();
+                                      break;
+                                    }
+                                  }
+                                  void tts.readText({
+                                    sourceId: `chat-msg:${msg.id}`,
+                                    label: 'AI Co-Writer Response',
+                                    text: speechText,
+                                    sourceLabel: 'Co-Writer Response',
+                                    pageId: currentPage?.id,
+                                    pageTitle: currentPage?.title,
+                                    cacheKind: 'chat-response',
+                                    contentHash: speechHash,
+                                    promptText: precedingPrompt,
+                                  });
+                                }}
+                                title={
+                                  isActive
+                                    ? 'Stop reading aloud'
+                                    : cachedAudio
+                                      ? `Play cached ${cachedAudio.format.toUpperCase()} (${tts.selectedVoiceId}) at $0 cost`
+                                      : `Read response aloud (${tts.selectedVoiceId})`
                                 }
-                              }
-                              void tts.readText({
-                                sourceId: `chat-msg:${msg.id}`,
-                                label: 'AI Co-Writer Response',
-                                text: speechText,
-                                sourceLabel: 'Co-Writer Response',
-                                pageId: currentPage?.id,
-                                pageTitle: currentPage?.title,
-                                cacheKind: 'chat-response',
-                                contentHash: computeSpeechTextHash(speechText),
-                                promptText: precedingPrompt,
-                              });
-                            }}
-                            title={
-                              tts.activeSourceId === `chat-msg:${msg.id}` &&
-                              (tts.status === 'playing' || tts.status === 'loading')
-                                ? 'Stop reading aloud'
-                                : `Read response aloud (${tts.selectedVoiceId})`
-                            }
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors min-h-[34px] whitespace-nowrap ${
-                              tts.activeSourceId === `chat-msg:${msg.id}` &&
-                              (tts.status === 'playing' || tts.status === 'loading')
-                                ? 'border-[#1a73e8] bg-[#1a73e8]/12 text-[#1a73e8] dark:text-blue-400'
-                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-[#1a73e8] text-slate-700 dark:text-slate-200'
-                            }`}
-                          >
-                            {tts.activeSourceId === `chat-msg:${msg.id}` &&
-                            tts.status === 'loading' ? (
-                              <>
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                <span>Loading…</span>
-                              </>
-                            ) : tts.activeSourceId === `chat-msg:${msg.id}` &&
-                              tts.status === 'playing' ? (
-                              <>
-                                <Square className="w-3.5 h-3.5 fill-current" />
-                                <span>Stop</span>
-                              </>
-                            ) : (
-                              <>
-                                <Volume2 className="w-3.5 h-3.5" />
-                                <span>Listen</span>
-                              </>
-                            )}
-                          </button>
-                        )}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors min-h-[34px] whitespace-nowrap ${
+                                  isActive
+                                    ? 'border-[#1a73e8] bg-[#1a73e8]/12 text-[#1a73e8] dark:text-blue-400'
+                                    : cachedAudio
+                                      ? 'border-emerald-300 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:border-emerald-500'
+                                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-[#1a73e8] text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {tts.activeSourceId === `chat-msg:${msg.id}` &&
+                                tts.status === 'loading' ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Loading…</span>
+                                  </>
+                                ) : tts.activeSourceId === `chat-msg:${msg.id}` &&
+                                  (tts.status === 'playing' || tts.status === 'paused') ? (
+                                  <>
+                                    <Square className="w-3.5 h-3.5 fill-current" />
+                                    <span>Stop</span>
+                                  </>
+                                ) : cachedAudio ? (
+                                  <>
+                                    <FileAudio className="w-3.5 h-3.5" />
+                                    <span>Listen (cached)</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Volume2 className="w-3.5 h-3.5" />
+                                    <span>Listen</span>
+                                  </>
+                                )}
+                              </button>
+                            );
+                          })()}
 
                         <button
                           type="button"

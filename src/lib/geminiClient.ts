@@ -182,6 +182,7 @@ export interface AiTtsResponse {
   tokenUsageSummary?: AiTokenUsageSummary;
   cacheEntry?: TtsCachedAudioEntry;
   cacheSummary?: TtsCacheSummary;
+  cacheError?: string;
 }
 
 export async function requestAiTextToSpeech(params: {
@@ -240,6 +241,7 @@ export async function requestAiTextToSpeech(params: {
     tokenUsageSummary: data.tokenUsageSummary,
     cacheEntry: data.cacheEntry,
     cacheSummary: data.cacheSummary,
+    cacheError: data.cacheError,
   };
 }
 
@@ -256,7 +258,7 @@ export async function finalizeAiTtsCacheRemote(params: {
   pageTitle?: string;
   contentHash: string;
   tokenUsage?: AiTokenUsage;
-}): Promise<{ cacheEntry: TtsCachedAudioEntry; summary: TtsCacheSummary }> {
+}): Promise<{ cacheEntry: TtsCachedAudioEntry; summary: TtsCacheSummary; cacheError?: string }> {
   const response = await fetch('/api/ai/tts/cache/finalize', {
     method: 'POST',
     headers: getAuthHeaders(),
@@ -265,12 +267,13 @@ export async function finalizeAiTtsCacheRemote(params: {
   const data = (await response.json().catch(() => ({}))) as {
     cacheEntry?: TtsCachedAudioEntry;
     summary?: TtsCacheSummary;
+    cacheError?: string;
     error?: string;
   };
   if (!response.ok || !data.cacheEntry || !data.summary) {
     throw new Error(data.error || `Failed to save cached audio (${response.status})`);
   }
-  return { cacheEntry: data.cacheEntry, summary: data.summary };
+  return { cacheEntry: data.cacheEntry, summary: data.summary, cacheError: data.cacheError };
 }
 
 export async function discardAiTtsBatchRemote(batchId: string): Promise<void> {

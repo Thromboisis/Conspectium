@@ -306,6 +306,13 @@ export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
         </div>
       )}
 
+      {tts.cacheNotice && !isError && (
+        <div className="text-[11px] rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60 leading-snug">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          <span className="min-w-0 break-words">{tts.cacheNotice}</span>
+        </div>
+      )}
+
       {isError && tts.error && (
         <div className="text-[11px] text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-lg px-2.5 py-1.5 leading-snug">
           {tts.error}

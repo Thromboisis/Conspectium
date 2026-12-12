@@ -1554,6 +1554,7 @@ export async function startCodexiaServer(
 
       let cacheEntry = undefined;
       let cacheSummary = undefined;
+      let cacheError: string | undefined = undefined;
       if (canCache && body.cacheKind && body.contentHash) {
         try {
           const buf = Buffer.from(result.audioBase64, 'base64');
@@ -1577,6 +1578,7 @@ export async function startCodexiaServer(
             );
             cacheEntry = saved.entry;
             cacheSummary = saved.summary;
+            if (saved.warning) cacheError = saved.warning;
             collabServer.broadcastWorkspaceEvent({
               type: 'tts-cache:updated',
               summary: cacheSummary,
@@ -1589,8 +1591,10 @@ export async function startCodexiaServer(
               mimeType: result.mimeType,
             });
           }
-        } catch {
-          // Non-fatal: playback still proceeds even if disk cache write fails
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error('[TTS Cache] Failed to persist audio cache:', msg);
+          cacheError = `Could not save audio to cache: ${msg}`;
         }
       }
 
@@ -1605,6 +1609,7 @@ export async function startCodexiaServer(
         tokenUsageSummary,
         cacheEntry,
         cacheSummary,
+        cacheError,
       });
     } catch (err) {
       const formatted = formatAiError(err);
@@ -1653,11 +1658,15 @@ export async function startCodexiaServer(
         type: 'tts-cache:updated',
         summary: saved.summary,
       });
-      res.json({ cacheEntry: saved.entry, summary: saved.summary });
-    } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'Failed to finalize cached audio file.',
+      res.json({
+        cacheEntry: saved.entry,
+        summary: saved.summary,
+        cacheError: saved.warning,
       });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to finalize cached audio file.';
+      console.error('[TTS Cache] Finalize failed:', msg);
+      res.status(400).json({ error: msg });
     }
   });
 

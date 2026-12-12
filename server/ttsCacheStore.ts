@@ -61,20 +61,101 @@ interface TtsCacheIndexFile {
   entries: StoredTtsCacheEntry[];
 }
 
+function resolveMediaBinary(envVarName: 'FFMPEG_PATH' | 'FFPROBE_PATH', binName: 'ffmpeg' | 'ffprobe'): string {
+  const explicit = (process.env[envVarName] || '').trim();
+  if (explicit) return explicit;
+
+  const isWin = process.platform === 'win32';
+  const exeName = isWin ? `${binName}.exe` : binName;
+  const candidates: string[] = [];
+
+  if (isWin) {
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const userProfile = process.env.USERPROFILE || os.homedir();
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const choco = process.env.ChocolateyInstall || 'C:\\ProgramData\\chocolatey';
+    if (localAppData) {
+      candidates.push(path.join(localAppData, 'Microsoft', 'WinGet', 'Links', exeName));
+      // Also inspect actual WinGet package bin folders in case WinGet Links hasn't refreshed in Explorer/PATH
+      const wingetPackagesDir = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+      try {
+        if (fs.existsSync(wingetPackagesDir)) {
+          for (const pkgDirName of fs.readdirSync(wingetPackagesDir)) {
+            if (!/ffmpeg/i.test(pkgDirName)) continue;
+            const pkgDir = path.join(wingetPackagesDir, pkgDirName);
+            candidates.push(path.join(pkgDir, 'bin', exeName));
+            try {
+              for (const subName of fs.readdirSync(pkgDir)) {
+                const subPath = path.join(pkgDir, subName);
+                candidates.push(path.join(subPath, 'bin', exeName));
+                candidates.push(path.join(subPath, exeName));
+              }
+            } catch {
+              // ignore subdirectory read failures
+            }
+          }
+        }
+      } catch {
+        // ignore WinGet package scan failures
+      }
+    }
+    if (userProfile) {
+      candidates.push(
+        path.join(userProfile, 'scoop', 'apps', 'ffmpeg', 'current', 'bin', exeName),
+        path.join(userProfile, 'scoop', 'shims', exeName),
+        path.join(userProfile, 'ffmpeg', 'bin', exeName)
+      );
+    }
+    candidates.push(
+      path.join('C:\\ffmpeg\\bin', exeName),
+      path.join('C:\\Tools\\ffmpeg\\bin', exeName),
+      path.join(programFiles, 'ffmpeg', 'bin', exeName),
+      path.join(choco, 'bin', exeName),
+      path.join(choco, 'lib', 'ffmpeg', 'tools', 'ffmpeg', 'bin', exeName)
+    );
+  } else {
+    candidates.push(
+      path.join('/opt/homebrew/bin', exeName),
+      path.join('/usr/local/bin', exeName),
+      path.join('/usr/bin', exeName),
+      path.join('/bin', exeName),
+      path.join('/snap/bin', exeName)
+    );
+  }
+
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // ignore permission/stat errors
+    }
+  }
+
+  return binName;
+}
+
 function getFfmpegBin(): string {
-  return (process.env.FFMPEG_PATH || 'ffmpeg').trim() || 'ffmpeg';
+  return resolveMediaBinary('FFMPEG_PATH', 'ffmpeg');
 }
 
 function getFfprobeBin(): string {
-  return (process.env.FFPROBE_PATH || 'ffprobe').trim() || 'ffprobe';
+  return resolveMediaBinary('FFPROBE_PATH', 'ffprobe');
 }
 
 let cachedFfmpegAvailable: boolean | null = null;
+let lastFfmpegProbeAt = 0;
 
 export async function isFfmpegAvailable(): Promise<boolean> {
-  if (cachedFfmpegAvailable !== null) {
-    return cachedFfmpegAvailable;
+  if (cachedFfmpegAvailable === true) {
+    return true;
   }
+  const now = Date.now();
+  if (cachedFfmpegAvailable === false && now - lastFfmpegProbeAt < 15000) {
+    return false;
+  }
+  lastFfmpegProbeAt = now;
   try {
     await execFileAsync(getFfmpegBin(), ['-version'], { timeout: 4000 });
     cachedFfmpegAvailable = true;
@@ -120,8 +201,18 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = path.join(dir, `.tmp-${crypto.randomBytes(6).toString('hex')}.json`);
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    moveFileCrossDeviceSafe(tmpPath, filePath);
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // ignore temp cleanup errors
+    }
+  }
 }
 
 export function isValidTtsCacheFilename(filename: string): boolean {
@@ -527,42 +618,85 @@ async function probeAudioDurationSec(filePath: string): Promise<number | undefin
   return undefined;
 }
 
+function formatConcatFileLine(inputPath: string): string {
+  const normalized = inputPath.replace(/\\/g, '/').replace(/'/g, "'\\''");
+  return `file '${normalized}'`;
+}
+
+function moveFileCrossDeviceSafe(srcPath: string, destPath: string): void {
+  try {
+    fs.renameSync(srcPath, destPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EXDEV' || code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+      fs.copyFileSync(srcPath, destPath);
+      try {
+        fs.unlinkSync(srcPath);
+      } catch {
+        // ignore temp cleanup failure
+      }
+      return;
+    }
+    throw err;
+  }
+}
+
+async function execFfmpeg(args: string[], timeoutMs: number): Promise<void> {
+  try {
+    await execFileAsync(getFfmpegBin(), args, { timeout: timeoutMs });
+  } catch (err) {
+    const errObj = err as Error & { stderr?: string | Buffer };
+    const stderrText =
+      typeof errObj?.stderr === 'string'
+        ? errObj.stderr
+        : Buffer.isBuffer(errObj?.stderr)
+          ? errObj.stderr.toString('utf8')
+          : '';
+    const lastLine = stderrText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(-2)
+      .join(' | ');
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    throw new Error(lastLine ? `${baseMsg} (${lastLine})` : baseMsg);
+  }
+}
+
 async function transcodeToMp4File(inputPaths: string[], outputFilePath: string): Promise<void> {
   if (inputPaths.length === 0) {
     throw new Error('No audio inputs provided for MP4 encoding.');
   }
 
-  const tmpOut = `${outputFilePath}.${crypto.randomBytes(4).toString('hex')}.tmp.mp4`;
-  if (inputPaths.length === 1) {
-    await execFileAsync(
-      getFfmpegBin(),
-      [
-        '-y',
-        '-i',
-        inputPaths[0],
-        '-vn',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '96k',
-        '-ar',
-        '24000',
-        '-movflags',
-        '+faststart',
-        tmpOut,
-      ],
-      { timeout: 90000 }
-    );
-  } else {
-    const listPath = `${outputFilePath}.${crypto.randomBytes(4).toString('hex')}.concat.txt`;
-    const listLines = inputPaths.map((p) => {
-      const escaped = p.replace(/'/g, "'\\''");
-      return `file '${escaped}'`;
-    });
-    fs.writeFileSync(listPath, listLines.join('\n'), 'utf8');
-    try {
-      await execFileAsync(
-        getFfmpegBin(),
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'conspectium-mp4-'));
+  const tmpOut = path.join(workDir, 'output.mp4');
+  try {
+    if (inputPaths.length === 1) {
+      await execFfmpeg(
+        [
+          '-y',
+          '-i',
+          inputPaths[0],
+          '-vn',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '96k',
+          '-ar',
+          '24000',
+          '-movflags',
+          '+faststart',
+          '-f',
+          'mp4',
+          tmpOut,
+        ],
+        90000
+      );
+    } else {
+      const listPath = path.join(workDir, 'concat.txt');
+      const listLines = inputPaths.map(formatConcatFileLine);
+      fs.writeFileSync(listPath, listLines.join('\n'), 'utf8');
+      await execFfmpeg(
         [
           '-y',
           '-f',
@@ -580,19 +714,24 @@ async function transcodeToMp4File(inputPaths: string[], outputFilePath: string):
           '24000',
           '-movflags',
           '+faststart',
+          '-f',
+          'mp4',
           tmpOut,
         ],
-        { timeout: 120000 }
+        120000
       );
-    } finally {
-      try {
-        fs.unlinkSync(listPath);
-      } catch {
-        // ignore
-      }
+    }
+    if (!fs.existsSync(tmpOut) || fs.statSync(tmpOut).size <= 0) {
+      throw new Error('ffmpeg finished without producing an MP4 file.');
+    }
+    moveFileCrossDeviceSafe(tmpOut, outputFilePath);
+  } finally {
+    try {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup errors
     }
   }
-  fs.renameSync(tmpOut, outputFilePath);
 }
 
 /**
@@ -652,7 +791,7 @@ export async function createCachedAudioFromChunkFiles(
     tokenUsage?: AiTokenUsage;
   },
   signer: TtsUrlSigner
-): Promise<{ entry: TtsCachedAudioEntry; summary: TtsCacheSummary }> {
+): Promise<{ entry: TtsCachedAudioEntry; summary: TtsCacheSummary; warning?: string }> {
   const dataDir = getActiveDataDir();
   if (!dataDir) {
     throw new Error('No Conspectium project is currently open.');
@@ -667,22 +806,32 @@ export async function createCachedAudioFromChunkFiles(
   fs.mkdirSync(filesDir, { recursive: true });
 
   const id = `tts-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
-  const wantMp4 = index.preferredFormat === 'mp4' && ffmpeg;
+  let wantMp4 = index.preferredFormat === 'mp4' && ffmpeg;
 
   let finalFilename = '';
   let finalFormat: TtsCacheFormat = wantMp4 ? 'mp4' : 'wav';
   let finalMime = wantMp4 ? 'audio/mp4' : 'audio/wav';
   let durationSec: number | undefined;
+  let mp4FallbackWarning: string | undefined;
 
   if (wantMp4) {
-    finalFilename = `${id}.mp4`;
-    const outPath = assertSafeInside(filesDir, path.join(filesDir, finalFilename));
-    await transcodeToMp4File(
-      params.inputFiles.map((f) => f.filePath),
-      outPath
-    );
-    durationSec = await probeAudioDurationSec(outPath);
-  } else {
+    try {
+      finalFilename = `${id}.mp4`;
+      const outPath = assertSafeInside(filesDir, path.join(filesDir, finalFilename));
+      await transcodeToMp4File(
+        params.inputFiles.map((f) => f.filePath),
+        outPath
+      );
+      durationSec = await probeAudioDurationSec(outPath);
+    } catch (mp4Err) {
+      const detail = mp4Err instanceof Error ? mp4Err.message : String(mp4Err);
+      console.error('[TTS Cache] MP4 encoding failed, falling back to WAV:', detail);
+      mp4FallbackWarning = `MP4 encoding failed (${detail.slice(0, 120)}); saved as WAV instead.`;
+      wantMp4 = false;
+    }
+  }
+
+  if (!wantMp4) {
     const buffers = params.inputFiles.map((f) => fs.readFileSync(f.filePath));
     const firstExt = extForMimeType(params.inputFiles[0].mimeType);
     const mergedWav = firstExt === 'wav' ? concatWavBuffers(buffers) : null;
@@ -700,18 +849,21 @@ export async function createCachedAudioFromChunkFiles(
       finalFormat = 'wav';
       finalMime = 'audio/wav';
       const outPath = assertSafeInside(filesDir, path.join(filesDir, finalFilename));
-      const listPath = `${outPath}.concat.txt`;
-      const listLines = params.inputFiles.map((f) => `file '${f.filePath.replace(/'/g, "'\\''")}'`);
+      const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'conspectium-wav-'));
+      const listPath = path.join(workDir, 'concat.txt');
+      const tmpWav = path.join(workDir, 'output.wav');
+      const listLines = params.inputFiles.map((f) => formatConcatFileLine(f.filePath));
       fs.writeFileSync(listPath, listLines.join('\n'), 'utf8');
       try {
         await execFileAsync(
           getFfmpegBin(),
-          ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, outPath],
+          ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, tmpWav],
           { timeout: 90000 }
         );
+        moveFileCrossDeviceSafe(tmpWav, outPath);
       } finally {
         try {
-          fs.unlinkSync(listPath);
+          fs.rmSync(workDir, { recursive: true, force: true });
         } catch {
           // ignore
         }
@@ -811,7 +963,7 @@ export async function createCachedAudioFromChunkFiles(
     ...newEntry,
     ...signer(newEntry.filename, newEntry.pageTitle || newEntry.label),
   };
-  return { entry: fullEntry, summary };
+  return { entry: fullEntry, summary, warning: mp4FallbackWarning };
 }
 
 export async function createCachedAudioFromSingleBuffer(
@@ -830,7 +982,7 @@ export async function createCachedAudioFromSingleBuffer(
     tokenUsage?: AiTokenUsage;
   },
   signer: TtsUrlSigner
-): Promise<{ entry: TtsCachedAudioEntry; summary: TtsCacheSummary }> {
+): Promise<{ entry: TtsCachedAudioEntry; summary: TtsCacheSummary; warning?: string }> {
   const tempDir = path.join(
     getBatchStagingRoot(),
     `single-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`
@@ -881,7 +1033,7 @@ export async function finalizeTempBatchToCache(
     tokenUsage?: AiTokenUsage;
   },
   signer: TtsUrlSigner
-): Promise<{ entry: TtsCachedAudioEntry; summary: TtsCacheSummary }> {
+): Promise<{ entry: TtsCachedAudioEntry; summary: TtsCacheSummary; warning?: string }> {
   const batchId = String(params.batchId || '').trim();
   if (!BATCH_ID_RE.test(batchId)) {
     throw new Error('Invalid audio staging batch ID.');

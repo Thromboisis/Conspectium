@@ -41,6 +41,7 @@ import {
   Columns3,
   Copy,
   Cpu,
+  FileAudio,
   Film,
   Heading1,
   Heading2,
@@ -3354,53 +3355,77 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                                     </>
                                   )}
                                 </button>
-                                {tts?.supported && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const speechText = prepareMarkdownForSpeech(
-                                        entry.rewrittenMarkdown
-                                      );
-                                      void tts.readText({
-                                        sourceId: `inline-hist:${entry.id}`,
-                                        label: 'Inline AI Output',
-                                        text: speechText,
-                                        sourceLabel: 'Inline AI Output',
-                                        pageId: entry.pageId || page.id,
-                                        pageTitle: entry.pageTitle || page.title,
-                                        cacheKind: 'inline-response',
-                                        contentHash: computeSpeechTextHash(speechText),
-                                        promptText: entry.instruction,
-                                      });
-                                    }}
-                                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                                {tts &&
+                                  (() => {
+                                    const speechText = prepareMarkdownForSpeech(
+                                      entry.rewrittenMarkdown
+                                    );
+                                    const speechHash = computeSpeechTextHash(speechText);
+                                    const cachedAudio = tts.findCachedMatch({
+                                      kind: 'inline-response',
+                                      contentHash: speechHash,
+                                    });
+                                    if (!tts.supported && !cachedAudio) return null;
+                                    const isActive =
                                       tts.activeSourceId === `inline-hist:${entry.id}` &&
-                                      (tts.status === 'playing' || tts.status === 'loading')
-                                        ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/12 text-[var(--cx-accent)]'
-                                        : 'cx-border cx-surface cx-heading hover:border-[var(--cx-accent)]'
-                                    }`}
-                                    title="Read this AI output aloud"
-                                  >
-                                    {tts.activeSourceId === `inline-hist:${entry.id}` &&
-                                    tts.status === 'loading' ? (
-                                      <>
-                                        <Loader2 className="w-3 h-3 animate-spin" />
-                                        <span>Loading</span>
-                                      </>
-                                    ) : tts.activeSourceId === `inline-hist:${entry.id}` &&
-                                      tts.status === 'playing' ? (
-                                      <>
-                                        <Square className="w-3 h-3 fill-current" />
-                                        <span>Stop</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Volume2 className="w-3 h-3" />
-                                        <span>Listen</span>
-                                      </>
-                                    )}
-                                  </button>
-                                )}
+                                      (tts.status === 'playing' ||
+                                        tts.status === 'loading' ||
+                                        tts.status === 'paused');
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          void tts.readText({
+                                            sourceId: `inline-hist:${entry.id}`,
+                                            label: 'Inline AI Output',
+                                            text: speechText,
+                                            sourceLabel: 'Inline AI Output',
+                                            pageId: entry.pageId || page.id,
+                                            pageTitle: entry.pageTitle || page.title,
+                                            cacheKind: 'inline-response',
+                                            contentHash: speechHash,
+                                            promptText: entry.instruction,
+                                          });
+                                        }}
+                                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                                          isActive
+                                            ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/12 text-[var(--cx-accent)]'
+                                            : cachedAudio
+                                              ? 'border-emerald-300 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:border-emerald-500'
+                                              : 'cx-border cx-surface cx-heading hover:border-[var(--cx-accent)]'
+                                        }`}
+                                        title={
+                                          cachedAudio
+                                            ? `Play cached ${cachedAudio.format.toUpperCase()} (${tts.selectedVoiceId}) at $0 cost`
+                                            : 'Read this AI output aloud'
+                                        }
+                                      >
+                                        {tts.activeSourceId === `inline-hist:${entry.id}` &&
+                                        tts.status === 'loading' ? (
+                                          <>
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                            <span>Loading</span>
+                                          </>
+                                        ) : tts.activeSourceId === `inline-hist:${entry.id}` &&
+                                          (tts.status === 'playing' || tts.status === 'paused') ? (
+                                          <>
+                                            <Square className="w-3 h-3 fill-current" />
+                                            <span>Stop</span>
+                                          </>
+                                        ) : cachedAudio ? (
+                                          <>
+                                            <FileAudio className="w-3 h-3" />
+                                            <span>Listen (cached)</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Volume2 className="w-3 h-3" />
+                                            <span>Listen</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    );
+                                  })()}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3767,53 +3792,75 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                             </>
                           )}
                         </button>
-                        {tts?.supported && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const speechText = prepareMarkdownForSpeech(
-                                diffPreview.rewrittenMarkdown
-                              );
-                              void tts.readText({
-                                sourceId: 'inline-preview',
-                                label: 'Inline AI Output',
-                                text: speechText,
-                                sourceLabel: 'Inline AI Output',
-                                pageId: page.id,
-                                pageTitle: page.title || 'Untitled Page',
-                                cacheKind: 'inline-response',
-                                contentHash: computeSpeechTextHash(speechText),
-                                promptText: diffPreview.instruction,
-                              });
-                            }}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                        {tts &&
+                          (() => {
+                            const speechText = prepareMarkdownForSpeech(
+                              diffPreview.rewrittenMarkdown
+                            );
+                            const speechHash = computeSpeechTextHash(speechText);
+                            const cachedAudio = tts.findCachedMatch({
+                              kind: 'inline-response',
+                              contentHash: speechHash,
+                            });
+                            if (!tts.supported && !cachedAudio) return null;
+                            const isActive =
                               tts.activeSourceId === 'inline-preview' &&
-                              (tts.status === 'playing' || tts.status === 'loading')
-                                ? 'border-[#1a73e8] bg-[#1a73e8] text-white'
-                                : 'border-emerald-300/70 dark:border-emerald-800/70 bg-white/80 dark:bg-[#0d1117]/70 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40'
-                            }`}
-                            title="Read proposed AI output aloud"
-                          >
-                            {tts.activeSourceId === 'inline-preview' &&
-                            tts.status === 'loading' ? (
-                              <>
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                                <span>Loading</span>
-                              </>
-                            ) : tts.activeSourceId === 'inline-preview' &&
-                              tts.status === 'playing' ? (
-                              <>
-                                <Square className="w-3 h-3 fill-current" />
-                                <span>Stop</span>
-                              </>
-                            ) : (
-                              <>
-                                <Volume2 className="w-3 h-3" />
-                                <span>Listen</span>
-                              </>
-                            )}
-                          </button>
-                        )}
+                              (tts.status === 'playing' ||
+                                tts.status === 'loading' ||
+                                tts.status === 'paused');
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void tts.readText({
+                                    sourceId: 'inline-preview',
+                                    label: 'Inline AI Output',
+                                    text: speechText,
+                                    sourceLabel: 'Inline AI Output',
+                                    pageId: page.id,
+                                    pageTitle: page.title || 'Untitled Page',
+                                    cacheKind: 'inline-response',
+                                    contentHash: speechHash,
+                                    promptText: diffPreview.instruction,
+                                  });
+                                }}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                                  isActive
+                                    ? 'border-[#1a73e8] bg-[#1a73e8] text-white'
+                                    : 'border-emerald-300/70 dark:border-emerald-800/70 bg-white/80 dark:bg-[#0d1117]/70 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40'
+                                }`}
+                                title={
+                                  cachedAudio
+                                    ? `Play cached ${cachedAudio.format.toUpperCase()} (${tts.selectedVoiceId}) at $0 cost`
+                                    : 'Read proposed AI output aloud'
+                                }
+                              >
+                                {tts.activeSourceId === 'inline-preview' &&
+                                tts.status === 'loading' ? (
+                                  <>
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                    <span>Loading</span>
+                                  </>
+                                ) : tts.activeSourceId === 'inline-preview' &&
+                                  (tts.status === 'playing' || tts.status === 'paused') ? (
+                                  <>
+                                    <Square className="w-3 h-3 fill-current" />
+                                    <span>Stop</span>
+                                  </>
+                                ) : cachedAudio ? (
+                                  <>
+                                    <FileAudio className="w-3 h-3" />
+                                    <span>Listen (cached)</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Volume2 className="w-3 h-3" />
+                                    <span>Listen</span>
+                                  </>
+                                )}
+                              </button>
+                            );
+                          })()}
                       </div>
                     </div>
                     <div
