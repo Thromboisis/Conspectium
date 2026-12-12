@@ -1514,6 +1514,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onPreviewVoice={(id) => void tts.previewVoice(id)}
                       sampleVoiceState={tts.sampleVoiceState}
                       sampleError={tts.sampleError}
+                      loadingExtendedVoices={tts.loadingExtendedVoices}
+                      extendedVoicesError={tts.extendedVoicesError}
+                      onRefreshExtendedVoices={
+                        tts.supportsExtendedVoices
+                          ? () => void tts.refreshExtendedVoices()
+                          : undefined
+                      }
                       align="right"
                       direction="up"
                     />

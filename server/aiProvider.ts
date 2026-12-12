@@ -27,18 +27,36 @@ const DEFAULT_OPENAI_TTS_MODEL = 'gpt-4o-mini-tts';
 const MODEL_ID_PATTERN = /^[a-zA-Z0-9._:/-]{1,120}$/;
 
 export const GEMINI_TTS_VOICES: AiTtsVoiceOption[] = [
-  { id: 'Kore', label: 'Kore', tone: 'Firm & balanced' },
-  { id: 'Puck', label: 'Puck', tone: 'Upbeat & lively' },
-  { id: 'Charon', label: 'Charon', tone: 'Warm baritone' },
-  { id: 'Fenrir', label: 'Fenrir', tone: 'Deep & dramatic' },
-  { id: 'Zephyr', label: 'Zephyr', tone: 'Bright & airy' },
-  { id: 'Aoede', label: 'Aoede', tone: 'Expressive & clear' },
-  { id: 'Leda', label: 'Leda', tone: 'Youthful & crisp' },
-  { id: 'Orus', label: 'Orus', tone: 'Steady & authoritative' },
-  { id: 'Callirrhoe', label: 'Callirrhoe', tone: 'Easygoing & lyrical' },
-  { id: 'Enceladus', label: 'Enceladus', tone: 'Soft & calm' },
-  { id: 'Umbriel', label: 'Umbriel', tone: 'Smooth & understated' },
-  { id: 'Sulafat', label: 'Sulafat', tone: 'Warm storyteller' },
+  { id: 'Kore', label: 'Kore', tone: 'Firm & balanced', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Puck', label: 'Puck', tone: 'Upbeat & lively', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Charon', label: 'Charon', tone: 'Warm baritone', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Fenrir', label: 'Fenrir', tone: 'Deep & excitable', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Zephyr', label: 'Zephyr', tone: 'Bright & airy', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Aoede', label: 'Aoede', tone: 'Expressive & breezy', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Leda', label: 'Leda', tone: 'Youthful & crisp', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Orus', label: 'Orus', tone: 'Steady & authoritative', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Callirrhoe', label: 'Callirrhoe', tone: 'Easygoing & lyrical', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Autonoe', label: 'Autonoe', tone: 'Bright & clear', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Enceladus', label: 'Enceladus', tone: 'Soft & breathy', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Iapetus', label: 'Iapetus', tone: 'Clear & articulate', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Umbriel', label: 'Umbriel', tone: 'Smooth & understated', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Algieba', label: 'Algieba', tone: 'Smooth & polished', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Despina', label: 'Despina', tone: 'Smooth & warm', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Erinome', label: 'Erinome', tone: 'Clear & composed', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Algenib', label: 'Algenib', tone: 'Gravelly & dramatic', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Rasalgethi', label: 'Rasalgethi', tone: 'Informative & steady', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Laomedeia', label: 'Laomedeia', tone: 'Upbeat & friendly', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Achernar', label: 'Achernar', tone: 'Soft & soothing', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Alnilam', label: 'Alnilam', tone: 'Firm & commanding', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Schedar', label: 'Schedar', tone: 'Even & measured', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Gacrux', label: 'Gacrux', tone: 'Mature & grounded', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Pulcherrima', label: 'Pulcherrima', tone: 'Forward & expressive', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Achird', label: 'Achird', tone: 'Friendly & warm', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Zubenelgenubi', label: 'Zubenelgenubi', tone: 'Casual & conversational', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Vindemiatrix', label: 'Vindemiatrix', tone: 'Gentle & thoughtful', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
+  { id: 'Sadachbia', label: 'Sadachbia', tone: 'Lively & bright', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Sadaltager', label: 'Sadaltager', tone: 'Knowledgeable & calm', accent: 'General American', languageCode: 'en-US', gender: 'male', category: 'studio' },
+  { id: 'Sulafat', label: 'Sulafat', tone: 'Warm storyteller', accent: 'General American', languageCode: 'en-US', gender: 'female', category: 'studio' },
 ];
 
 export const OPENAI_TTS_VOICES: AiTtsVoiceOption[] = [
@@ -87,7 +105,18 @@ interface DiscoveredModelsCache {
   refreshedAt: number;
 }
 
+interface DiscoveredTtsVoicesCache {
+  signature: string;
+  voices: AiTtsVoiceOption[];
+  extendedCount: number;
+  refreshedAt: number;
+}
+
+const TTS_VOICE_ID_PATTERN = /^[a-zA-Z0-9._:/-]{1,120}$/;
+const TTS_VOICE_CACHE_TTL_MS = 60 * 60 * 1000;
+
 let discoveredModelsCache: DiscoveredModelsCache | null = null;
+let discoveredTtsVoicesCache: DiscoveredTtsVoicesCache | null = null;
 let cachedTtsClient: { signature: string; client: GoogleGenAI } | null = null;
 
 function isOpenAiCompatibleMode(): boolean {
@@ -359,6 +388,7 @@ export function resolveTtsCapability(): AiTtsCapability {
     provider: 'gemini',
     model,
     defaultVoiceId: GEMINI_TTS_VOICES[0].id,
+    supportsExtendedVoices: true,
     voices: GEMINI_TTS_VOICES,
   };
 }
@@ -813,6 +843,175 @@ function getGeminiTtsClient(): GoogleGenAI {
   return client;
 }
 
+const STUDIO_VOICE_IDS_LOWER = new Set(GEMINI_TTS_VOICES.map((v) => v.id.toLowerCase()));
+
+function getVoiceSortPriority(voice: AiTtsVoiceOption): number {
+  if (voice.category === 'studio') return 0;
+  const lang = (voice.languageCode || '').toLowerCase();
+  if (lang === 'en-gb') return 1;
+  if (lang.startsWith('en-')) return 2;
+  if (lang === 'en') return 3;
+  return 4;
+}
+
+export async function fetchExtendedTtsVoices(forceRefresh = false): Promise<{
+  voices: AiTtsVoiceOption[];
+  source: 'live' | 'preset';
+  extendedCount: number;
+  error?: string;
+}> {
+  const cap = resolveTtsCapability();
+  if (!cap.supported) {
+    return {
+      voices: [],
+      source: 'preset',
+      extendedCount: 0,
+      error: cap.reason,
+    };
+  }
+  if (cap.provider !== 'gemini') {
+    return {
+      voices: cap.voices,
+      source: 'preset',
+      extendedCount: 0,
+    };
+  }
+
+  const signature = getProviderCacheSignature();
+  if (
+    !forceRefresh &&
+    discoveredTtsVoicesCache &&
+    discoveredTtsVoicesCache.signature === signature &&
+    Date.now() - discoveredTtsVoicesCache.refreshedAt < TTS_VOICE_CACHE_TTL_MS
+  ) {
+    return {
+      voices: discoveredTtsVoicesCache.voices,
+      source: 'live',
+      extendedCount: discoveredTtsVoicesCache.extendedCount,
+    };
+  }
+
+  try {
+    const ttsAi = getGeminiTtsClient();
+    const rawVoices: Array<{
+      id?: string;
+      display_name?: string;
+      accent?: string;
+      language_code?: string;
+      gender?: string;
+      pitch?: string;
+      persona?: string;
+      description?: string;
+    }> = [];
+    let pageToken: string | undefined;
+    for (let page = 0; page < 6; page += 1) {
+      const res = await ttsAi.voices.list({
+        type: ['prebuilt'],
+        page_size: 1000,
+        ...(pageToken ? { page_token: pageToken } : {}),
+      });
+      if (Array.isArray(res.voices)) {
+        rawVoices.push(...res.voices);
+      }
+      if (!res.next_page_token) break;
+      pageToken = res.next_page_token;
+    }
+
+    const studioMetaById = new Map<string, (typeof rawVoices)[number]>();
+    const extended: AiTtsVoiceOption[] = [];
+    const seenIds = new Set<string>(GEMINI_TTS_VOICES.map((v) => v.id.toLowerCase()));
+
+    for (const item of rawVoices) {
+      const id = typeof item.id === 'string' ? item.id.trim() : '';
+      if (!id || !TTS_VOICE_ID_PATTERN.test(id)) continue;
+      const lower = id.toLowerCase();
+      if (STUDIO_VOICE_IDS_LOWER.has(lower)) {
+        studioMetaById.set(lower, item);
+        continue;
+      }
+      if (seenIds.has(lower)) continue;
+      seenIds.add(lower);
+
+      const accent = typeof item.accent === 'string' && item.accent.trim() ? item.accent.trim() : undefined;
+      const languageCode =
+        typeof item.language_code === 'string' && item.language_code.trim()
+          ? item.language_code.trim()
+          : undefined;
+      const gender = typeof item.gender === 'string' && item.gender.trim() ? item.gender.trim() : undefined;
+      const pitch = typeof item.pitch === 'string' && item.pitch.trim() ? item.pitch.trim() : undefined;
+      const persona = typeof item.persona === 'string' && item.persona.trim() ? item.persona.trim() : undefined;
+      const description =
+        typeof item.description === 'string' && item.description.trim()
+          ? item.description.trim()
+          : undefined;
+      const label =
+        (typeof item.display_name === 'string' && item.display_name.trim()) || id;
+      const shortPersona = persona ? persona.split('/')[0].trim() : '';
+      const toneParts = [accent, gender, shortPersona].filter(Boolean);
+
+      extended.push({
+        id,
+        label,
+        tone: toneParts.join(' · ') || description || id,
+        accent,
+        languageCode,
+        gender,
+        pitch,
+        persona,
+        description,
+        category: 'extended',
+      });
+    }
+
+    const enrichedStudio: AiTtsVoiceOption[] = GEMINI_TTS_VOICES.map((studio) => {
+      const live = studioMetaById.get(studio.id.toLowerCase());
+      if (!live) return studio;
+      return {
+        ...studio,
+        accent: live.accent?.trim() || studio.accent,
+        languageCode: live.language_code?.trim() || studio.languageCode,
+        gender: live.gender?.trim() || studio.gender,
+        pitch: live.pitch?.trim() || studio.pitch,
+        persona: live.persona?.trim() || studio.persona,
+        description: live.description?.trim() || studio.description,
+      };
+    });
+
+    extended.sort((a, b) => {
+      const pDiff = getVoiceSortPriority(a) - getVoiceSortPriority(b);
+      if (pDiff !== 0) return pDiff;
+      const langDiff = (a.languageCode || '').localeCompare(b.languageCode || '');
+      if (langDiff !== 0) return langDiff;
+      const accentDiff = (a.accent || '').localeCompare(b.accent || '');
+      if (accentDiff !== 0) return accentDiff;
+      return a.label.localeCompare(b.label, undefined, { numeric: true });
+    });
+
+    const merged = [...enrichedStudio, ...extended];
+    discoveredTtsVoicesCache = {
+      signature,
+      voices: merged,
+      extendedCount: extended.length,
+      refreshedAt: Date.now(),
+    };
+    return {
+      voices: merged,
+      source: 'live',
+      extendedCount: extended.length,
+    };
+  } catch (err) {
+    return {
+      voices: GEMINI_TTS_VOICES,
+      source: 'preset',
+      extendedCount: 0,
+      error:
+        err instanceof Error
+          ? `Could not load extended voice library: ${err.message}`
+          : 'Could not load extended voice library.',
+    };
+  }
+}
+
 function wrapRawPcmAsWavBase64(pcmBase64: string, sampleRate = 24000, channels = 1, bitsPerSample = 16): string {
   const pcmBuf = Buffer.from(pcmBase64, 'base64');
   if (pcmBuf.length >= 4 && pcmBuf.subarray(0, 4).toString('ascii') === 'RIFF') {
@@ -953,10 +1152,14 @@ export async function generateSpeechAudio(params: {
   const ttsAi = getGeminiTtsClient();
   const model = capability.model || DEFAULT_GEMINI_TTS_MODEL;
   const requestedVoice = String(params.voiceId || '').trim();
-  const voiceId =
-    GEMINI_TTS_VOICES.find((v) => v.id === requestedVoice)?.id ||
-    capability.defaultVoiceId ||
-    GEMINI_TTS_VOICES[0].id;
+  const studioMatch = GEMINI_TTS_VOICES.find(
+    (v) => v.id.toLowerCase() === requestedVoice.toLowerCase()
+  );
+  const voiceId = studioMatch
+    ? studioMatch.id
+    : TTS_VOICE_ID_PATTERN.test(requestedVoice)
+      ? requestedVoice
+      : capability.defaultVoiceId || GEMINI_TTS_VOICES[0].id;
 
   const textPart: { text: string; speechMetadata?: { style: string } } = {
     text: cleanText,
@@ -964,6 +1167,15 @@ export async function generateSpeechAudio(params: {
   if (params.styleHint && params.styleHint.trim()) {
     textPart.speechMetadata = { style: params.styleHint.trim().slice(0, 240) };
   }
+
+  const isCustomVoiceId = voiceId.startsWith('voice_') || voiceId.startsWith('voicekey_');
+  const voiceConfigPayload = isCustomVoiceId
+    ? { voice: voiceId }
+    : {
+        prebuiltVoiceConfig: {
+          voiceName: voiceId,
+        },
+      };
 
   const response = await ttsAi.models.generateContent({
     model,
@@ -976,11 +1188,7 @@ export async function generateSpeechAudio(params: {
     config: {
       responseModalities: ['AUDIO'],
       speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: {
-            voiceName: voiceId,
-          },
-        },
+        voiceConfig: voiceConfigPayload,
       },
     },
   });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   combineClientTokenUsage,
   discardAiTtsBatchRemote,
+  fetchAiTtsVoicesRemote,
   finalizeAiTtsCacheRemote,
   markCachedAudioPlayedRemote,
   requestAiTextToSpeech,
@@ -43,6 +44,11 @@ export interface UseWikiTtsReturn {
   unsupportedReason?: string;
   ttsModel?: string;
   voices: AiTtsVoiceOption[];
+  supportsExtendedVoices: boolean;
+  loadingExtendedVoices: boolean;
+  extendedVoicesLoaded: boolean;
+  extendedVoicesError: string | null;
+  refreshExtendedVoices: () => Promise<void>;
   selectedVoiceId: string;
   setSelectedVoiceId: (voiceId: string) => void;
   status: TtsPlaybackStatus;
@@ -69,6 +75,9 @@ export interface UseWikiTtsReturn {
   playCachedEntry: (entry: TtsCachedAudioEntry, sourceId?: string) => Promise<void>;
   seekTo: (seconds: number) => void;
   seekBy: (deltaSeconds: number) => void;
+  jumpToChunk: (zeroBasedIndex: number) => void;
+  prevChunk: () => void;
+  nextChunk: () => void;
   previewVoice: (voiceId: string) => Promise<void>;
   togglePauseResume: () => void;
   stop: () => void;
@@ -83,9 +92,54 @@ export function useWikiTts(
 ): UseWikiTtsReturn {
   const ttsCap = aiInfo?.tts;
   const supported = Boolean(ttsCap?.supported);
-  const voices = useMemo(() => ttsCap?.voices || [], [ttsCap?.voices]);
+  const supportsExtendedVoices = Boolean(ttsCap?.supportsExtendedVoices);
   const ttsModel = ttsCap?.model;
   const unsupportedReason = ttsCap?.reason;
+
+  const [extendedVoices, setExtendedVoices] = useState<AiTtsVoiceOption[] | null>(null);
+  const [loadingExtendedVoices, setLoadingExtendedVoices] = useState<boolean>(false);
+  const [extendedVoicesLoaded, setExtendedVoicesLoaded] = useState<boolean>(false);
+  const [extendedVoicesError, setExtendedVoicesError] = useState<string | null>(null);
+
+  const loadExtendedVoices = useCallback(
+    async (refresh = false) => {
+      if (!supported || !supportsExtendedVoices) return;
+      setLoadingExtendedVoices(true);
+      setExtendedVoicesError(null);
+      try {
+        const res = await fetchAiTtsVoicesRemote(refresh);
+        if (res.voices.length > 0) {
+          setExtendedVoices(res.voices);
+        }
+        setExtendedVoicesLoaded(true);
+        if (res.error) {
+          setExtendedVoicesError(res.error);
+        }
+      } catch (err) {
+        setExtendedVoicesError(
+          err instanceof Error ? err.message : 'Unable to load extended voices.'
+        );
+      } finally {
+        setLoadingExtendedVoices(false);
+      }
+    },
+    [supported, supportsExtendedVoices]
+  );
+
+  useEffect(() => {
+    if (!supported || !supportsExtendedVoices) {
+      setExtendedVoices(null);
+      setExtendedVoicesLoaded(false);
+      setExtendedVoicesError(null);
+      return;
+    }
+    void loadExtendedVoices(false);
+  }, [aiInfo?.mode, aiInfo?.endpointHost, loadExtendedVoices, supported, supportsExtendedVoices]);
+
+  const voices = useMemo(
+    () => (extendedVoices && extendedVoices.length > 0 ? extendedVoices : ttsCap?.voices || []),
+    [extendedVoices, ttsCap?.voices]
+  );
 
   const [storedVoiceId, setStoredVoiceId] = useState<string>(() => {
     try {
@@ -100,8 +154,11 @@ export function useWikiTts(
     if (storedVoiceId && voices.some((v) => v.id === storedVoiceId)) {
       return storedVoiceId;
     }
+    if (storedVoiceId && supportsExtendedVoices && !extendedVoicesLoaded) {
+      return storedVoiceId;
+    }
     return ttsCap?.defaultVoiceId || voices[0].id;
-  }, [storedVoiceId, ttsCap?.defaultVoiceId, voices]);
+  }, [extendedVoicesLoaded, storedVoiceId, supportsExtendedVoices, ttsCap?.defaultVoiceId, voices]);
 
   const setSelectedVoiceId = useCallback((voiceId: string) => {
     setStoredVoiceId(voiceId);
@@ -144,6 +201,10 @@ export function useWikiTts(
   const sampleRunIdRef = useRef<number>(0);
   const activeBatchIdRef = useRef<string | null>(null);
   const durationRef = useRef<number>(0);
+  const activeChunkCountRef = useRef<number>(0);
+  const currentChunkZeroIdxRef = useRef<number>(0);
+  const pendingChunkJumpRef = useRef<number | null>(null);
+  const chunkInterruptResolveRef = useRef<(() => void) | null>(null);
 
   const revokeMainObjectUrl = useCallback(() => {
     if (activeObjectUrlRef.current) {
@@ -166,6 +227,11 @@ export function useWikiTts(
   const stopMainPlayback = useCallback(
     (keepError = false) => {
       sessionRunIdRef.current += 1;
+      activeChunkCountRef.current = 0;
+      currentChunkZeroIdxRef.current = 0;
+      pendingChunkJumpRef.current = null;
+      chunkInterruptResolveRef.current?.();
+      chunkInterruptResolveRef.current = null;
       if (activeBatchIdRef.current) {
         void discardAiTtsBatchRemote(activeBatchIdRef.current);
         activeBatchIdRef.current = null;
@@ -420,6 +486,9 @@ export function useWikiTts(
           ? `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
           : undefined;
       activeBatchIdRef.current = batchId || null;
+      activeChunkCountRef.current = chunks.length;
+      currentChunkZeroIdxRef.current = 0;
+      pendingChunkJumpRef.current = null;
 
       setActiveSourceId(req.sourceId);
       setActiveLabel(req.label);
@@ -615,13 +684,32 @@ export function useWikiTts(
           })();
         }
 
-        for (let idx = 0; idx < chunks.length; idx += 1) {
+        let idx = 0;
+        while (idx >= 0 && idx < chunks.length) {
           if (sessionRunIdRef.current !== runId) return;
+          currentChunkZeroIdxRef.current = idx;
           setChunkIndex(idx + 1);
+          setCurrentTime(0);
+          setDuration(0);
           setStatus('loading');
 
-          const ttsResult = await chunkPromises[idx];
+          const ttsResult = await Promise.race([
+            chunkPromises[idx],
+            new Promise<null>((resolve) => {
+              chunkInterruptResolveRef.current = () => resolve(null);
+            }),
+          ]);
+          chunkInterruptResolveRef.current = null;
           if (sessionRunIdRef.current !== runId) return;
+          if (pendingChunkJumpRef.current !== null) {
+            idx = pendingChunkJumpRef.current;
+            pendingChunkJumpRef.current = null;
+            continue;
+          }
+          if (!ttsResult) {
+            idx += 1;
+            continue;
+          }
 
           revokeMainObjectUrl();
           let playSrc = '';
@@ -639,6 +727,7 @@ export function useWikiTts(
           bindAudioElementProgress(audio, runId);
 
           await new Promise<void>((resolve, reject) => {
+            chunkInterruptResolveRef.current = () => resolve();
             audio.onended = () => resolve();
             audio.onerror = () => reject(new Error('Browser could not decode synthesized audio.'));
             audio
@@ -656,8 +745,15 @@ export function useWikiTts(
                 );
               });
           });
+          chunkInterruptResolveRef.current = null;
 
           if (sessionRunIdRef.current !== runId) return;
+          if (pendingChunkJumpRef.current !== null) {
+            idx = pendingChunkJumpRef.current;
+            pendingChunkJumpRef.current = null;
+            continue;
+          }
+          idx += 1;
         }
 
         if (sessionRunIdRef.current === runId) {
@@ -717,6 +813,39 @@ export function useWikiTts(
     audio.currentTime = clamped;
     setCurrentTime(clamped);
   }, []);
+
+  const jumpToChunk = useCallback(
+    (targetZeroIdx: number) => {
+      const total = activeChunkCountRef.current;
+      if (total <= 1) return;
+      const clamped = Math.max(0, Math.min(total - 1, Math.floor(targetZeroIdx)));
+      pendingChunkJumpRef.current = clamped;
+      if (audioRef.current) {
+        audioRef.current.onended = null;
+        audioRef.current.onerror = null;
+        audioRef.current.ontimeupdate = null;
+        audioRef.current.onloadedmetadata = null;
+        audioRef.current.ondurationchange = null;
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      revokeMainObjectUrl();
+      durationRef.current = 0;
+      setCurrentTime(0);
+      setDuration(0);
+      chunkInterruptResolveRef.current?.();
+      chunkInterruptResolveRef.current = null;
+    },
+    [revokeMainObjectUrl]
+  );
+
+  const prevChunk = useCallback(() => {
+    jumpToChunk(currentChunkZeroIdxRef.current - 1);
+  }, [jumpToChunk]);
+
+  const nextChunk = useCallback(() => {
+    jumpToChunk(currentChunkZeroIdxRef.current + 1);
+  }, [jumpToChunk]);
 
   const togglePauseResume = useCallback(() => {
     const audio = audioRef.current;
@@ -815,6 +944,11 @@ export function useWikiTts(
     unsupportedReason,
     ttsModel,
     voices,
+    supportsExtendedVoices,
+    loadingExtendedVoices,
+    extendedVoicesLoaded,
+    extendedVoicesError,
+    refreshExtendedVoices: () => loadExtendedVoices(true),
     selectedVoiceId,
     setSelectedVoiceId,
     status,
@@ -837,6 +971,9 @@ export function useWikiTts(
     playCachedEntry,
     seekTo,
     seekBy,
+    jumpToChunk,
+    prevChunk,
+    nextChunk,
     previewVoice,
     togglePauseResume,
     stop,

@@ -8,6 +8,8 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  SkipBack,
+  SkipForward,
   Square,
   Volume2,
   X,
@@ -54,6 +56,8 @@ export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
   const isPaused = tts.status === 'paused';
   const isError = tts.status === 'error';
   const isActiveTransport = isPlaying || isPaused;
+  const hasMultiSegments = tts.chunkCount > 1 && !tts.isPlayingFromCache;
+  const showTransportRow = (isActiveTransport || (isLoading && hasMultiSegments)) && !isError;
   const effectiveDuration =
     Number.isFinite(tts.duration) && tts.duration > 0 ? tts.duration : 0;
   const canSeek = isActiveTransport && effectiveDuration > 0;
@@ -173,6 +177,11 @@ export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
               onPreviewVoice={(id) => void tts.previewVoice(id)}
               sampleVoiceState={tts.sampleVoiceState}
               sampleError={tts.sampleError}
+              loadingExtendedVoices={tts.loadingExtendedVoices}
+              extendedVoicesError={tts.extendedVoicesError}
+              onRefreshExtendedVoices={
+                tts.supportsExtendedVoices ? () => void tts.refreshExtendedVoices() : undefined
+              }
               compact
               align="right"
               direction="up"
@@ -191,9 +200,26 @@ export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
         </div>
       </div>
 
-      {isActiveTransport && (
+      {showTransportRow && (
         <div className="flex items-center gap-1.5 sm:gap-2 pt-0.5">
           <div className="flex items-center gap-1 shrink-0">
+            {hasMultiSegments && (
+              <button
+                type="button"
+                disabled={tts.chunkIndex <= 1}
+                onClick={tts.prevChunk}
+                aria-label="Previous audio segment"
+                title={
+                  tts.chunkIndex <= 1
+                    ? 'Already at Part 1'
+                    : `Previous segment (Part ${tts.chunkIndex - 1}/${tts.chunkCount})`
+                }
+                className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors min-h-[34px] min-w-[34px] flex items-center justify-center"
+              >
+                <SkipBack className="w-3.5 h-3.5" />
+              </button>
+            )}
+
             <button
               type="button"
               disabled={!canSeek}
@@ -208,10 +234,11 @@ export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
 
             <button
               type="button"
+              disabled={!isActiveTransport}
               onClick={tts.togglePauseResume}
               aria-label={isPlaying ? 'Pause read aloud' : 'Resume read aloud'}
               title={isPlaying ? 'Pause' : 'Resume'}
-              className="p-2 rounded-lg bg-[#1a73e8] hover:bg-[#155ec2] text-white transition-colors min-h-[34px] min-w-[34px] flex items-center justify-center"
+              className="p-2 rounded-lg bg-[#1a73e8] hover:bg-[#155ec2] disabled:opacity-50 text-white transition-colors min-h-[34px] min-w-[34px] flex items-center justify-center"
             >
               {isPlaying ? (
                 <Pause className="w-3.5 h-3.5 fill-current" />
@@ -231,6 +258,23 @@ export const TtsPlayerBar: React.FC<TtsPlayerBarProps> = ({
               <span>10s</span>
               <RotateCw className="w-3.5 h-3.5" />
             </button>
+
+            {hasMultiSegments && (
+              <button
+                type="button"
+                disabled={tts.chunkIndex >= tts.chunkCount}
+                onClick={tts.nextChunk}
+                aria-label="Next audio segment"
+                title={
+                  tts.chunkIndex >= tts.chunkCount
+                    ? 'Already at final part'
+                    : `Next segment (Part ${tts.chunkIndex + 1}/${tts.chunkCount})`
+                }
+                className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors min-h-[34px] min-w-[34px] flex items-center justify-center"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 w-9 text-right shrink-0">

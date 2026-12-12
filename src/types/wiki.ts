@@ -561,6 +561,13 @@ export interface AiTtsVoiceOption {
   id: string;
   label: string;
   tone: string;
+  accent?: string;
+  languageCode?: string;
+  gender?: string;
+  pitch?: string;
+  persona?: string;
+  description?: string;
+  category?: 'studio' | 'extended';
 }
 
 export interface AiTtsCapability {
@@ -569,6 +576,7 @@ export interface AiTtsCapability {
   model?: string;
   reason?: string;
   defaultVoiceId?: string;
+  supportsExtendedVoices?: boolean;
   voices: AiTtsVoiceOption[];
 }
 

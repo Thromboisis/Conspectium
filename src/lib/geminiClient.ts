@@ -7,6 +7,7 @@ import type {
   AiLookupMode,
   AiTokenUsage,
   AiTokenUsageSummary,
+  AiTtsVoiceOption,
   ChatMessage,
   ContextualSourceMatch,
   InlineFollowUpTurn,
@@ -242,6 +243,33 @@ export async function requestAiTextToSpeech(params: {
     cacheEntry: data.cacheEntry,
     cacheSummary: data.cacheSummary,
     cacheError: data.cacheError,
+  };
+}
+
+export async function fetchAiTtsVoicesRemote(refresh = false): Promise<{
+  voices: AiTtsVoiceOption[];
+  source: 'live' | 'preset';
+  extendedCount: number;
+  error?: string;
+}> {
+  const query = refresh ? '?refresh=1' : '';
+  const response = await fetch(`/api/ai/tts/voices${query}`, {
+    headers: getAuthHeaders(),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    voices?: AiTtsVoiceOption[];
+    source?: 'live' | 'preset';
+    extendedCount?: number;
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Failed to load TTS voices (${response.status})`);
+  }
+  return {
+    voices: Array.isArray(data.voices) ? data.voices : [],
+    source: data.source === 'live' ? 'live' : 'preset',
+    extendedCount: typeof data.extendedCount === 'number' ? data.extendedCount : 0,
+    error: data.error,
   };
 }
 

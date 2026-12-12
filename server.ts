@@ -17,6 +17,7 @@ import type {
 import { DEFAULT_STYLE_SET_ID, getAllStyleSets } from './src/lib/pageStyleUtils';
 import {
   combineTokenUsage,
+  fetchExtendedTtsVoices,
   formatAiError,
   generateAiCompletionWithUsage,
   generateSpeechAudio,
@@ -1440,6 +1441,18 @@ export async function startCodexiaServer(
     try {
       reloadEnvFileIfChanged(true);
       const result = await refreshAvailableAiModels();
+      res.json(result);
+    } catch (err) {
+      const formatted = formatAiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.get('/api/ai/tts/voices', requireAppAuth, async (req, res) => {
+    try {
+      reloadEnvFileIfChanged();
+      const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const result = await fetchExtendedTtsVoices(refresh);
       res.json(result);
     } catch (err) {
       const formatted = formatAiError(err);
