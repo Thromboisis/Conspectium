@@ -61,6 +61,8 @@ import {
   Minimize2,
   Minus,
   PaintBucket,
+  PanelTopClose,
+  PanelTopOpen,
   Plus,
   Quote,
   Redo2,
@@ -447,6 +449,25 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const [tableSizeInfo, setTableSizeInfo] = useState<ActiveTableSizeInfo | null>(null);
   const [activeCellBg, setActiveCellBg] = useState('clear');
   const [openRibbonMenu, setOpenRibbonMenu] = useState<RibbonMenuKey>(null);
+  const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('codexia_editor_ribbon_collapsed_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleRibbonCollapsed = useCallback(() => {
+    setRibbonCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('codexia_editor_ribbon_collapsed_v1', String(next));
+      } catch {
+        // Ignore storage quota / privacy mode errors
+      }
+      return next;
+    });
+    setOpenRibbonMenu(null);
+  }, []);
   const [snippetMenuFilter, setSnippetMenuFilter] = useState('');
   const [snippetModalState, setSnippetModalState] = useState<{
     open: boolean;
@@ -1660,8 +1681,41 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       {editable && (
         <div
           ref={ribbonRef}
-          className="cx-editor-ribbon sticky top-2 z-20 px-3 py-2 mb-6 rounded-xl border cx-border cx-canvas shadow-sm space-y-1.5"
+          className={
+            ribbonCollapsed && !inTable && !(inlinePromptOpen && inlineSelectionRange)
+              ? 'sticky top-2 z-20 flex justify-end mb-2 pointer-events-none'
+              : 'cx-editor-ribbon sticky top-2 z-20 px-3 py-2 mb-6 rounded-xl border cx-border cx-canvas shadow-sm space-y-1.5'
+          }
         >
+        {ribbonCollapsed ? (
+          <div
+            className={
+              !inTable && !(inlinePromptOpen && inlineSelectionRange)
+                ? 'pointer-events-auto'
+                : 'flex items-center justify-between gap-2 text-xs'
+            }
+          >
+            {(inTable || (inlinePromptOpen && inlineSelectionRange)) && (
+              <span className="text-[11px] font-medium cx-muted px-1">Toolbar collapsed</span>
+            )}
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={toggleRibbonCollapsed}
+              className={
+                !inTable && !(inlinePromptOpen && inlineSelectionRange)
+                  ? 'inline-flex items-center justify-center w-9 h-9 rounded-xl border cx-border cx-canvas cx-heading shadow-md hover:border-[var(--cx-accent)] hover:text-[var(--cx-accent)] transition-colors'
+                  : `${ribbonBtnClass(false)} ml-auto`
+              }
+              title="Expand editor toolbar"
+              aria-label="Expand editor toolbar"
+              aria-expanded={false}
+            >
+              <PanelTopOpen className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+        <>
         {/* Row 1: Undo/Redo, Style Defaults, Typography, Inline Formatting, Colors, Alignment */}
         <div className="flex flex-wrap items-center gap-1 text-xs">
           <button
@@ -2315,6 +2369,18 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={toggleRibbonCollapsed}
+            className={`${ribbonBtnClass(false)} ml-auto`}
+            title="Collapse editor toolbar"
+            aria-label="Collapse editor toolbar"
+            aria-expanded={true}
+          >
+            <PanelTopClose className="w-3.5 h-3.5" />
+          </button>
         </div>
 
         {/* Row 2: Ask AI + Quick Block Insert */}
@@ -2565,6 +2631,8 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             </button>
           </div>
         </div>
+        </>
+        )}
 
         {/* Contextual Rich Table Toolbar (appears whenever cursor is inside a table) */}
         {inTable && (
