@@ -168,6 +168,24 @@ export async function reorderLocalPages(
   });
 }
 
+export async function duplicateLocalPage(
+  pageId: string,
+  options: {
+    title?: string;
+    targetParentId?: string;
+    includeChildren?: boolean;
+  }
+): Promise<{
+  rootPage: WikiPage;
+  createdPages: WikiPage[];
+  siblingMoves: Array<{ pageId: string; parentId: string; order: number }>;
+}> {
+  return apiRequest(`/api/pages/${encodeURIComponent(pageId)}/duplicate`, {
+    method: 'POST',
+    body: JSON.stringify(options),
+  });
+}
+
 export async function deleteLocalPageTree(pageId: string, descendantIds: string[]): Promise<void> {
   await apiRequest(`/api/pages/${encodeURIComponent(pageId)}`, {
     method: 'DELETE',

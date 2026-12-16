@@ -577,6 +577,43 @@ export async function clearAiTokenLog(): Promise<AiTokenUsageSummary> {
   return data.summary;
 }
 
+export async function addAiTokenLogAdjustment(params: {
+  amountUsd: number;
+  note?: string;
+}): Promise<AiTokenUsageSummary> {
+  const response = await fetch('/api/ai/token-log/adjustment', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify(params),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    summary?: AiTokenUsageSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.summary) {
+    throw new Error(data.error || `Failed to add manual cost adjustment (${response.status})`);
+  }
+  return data.summary;
+}
+
+export async function deleteAiTokenLogEntry(entryId: string): Promise<AiTokenUsageSummary> {
+  const response = await fetch(`/api/ai/token-log/${encodeURIComponent(entryId)}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    summary?: AiTokenUsageSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.summary) {
+    throw new Error(data.error || `Failed to delete log entry (${response.status})`);
+  }
+  return data.summary;
+}
+
 export function formatTokenUsage(usage?: AiTokenUsage | null): string {
   if (!usage || typeof usage.totalTokens !== 'number') return '';
   const total = `${usage.totalTokens.toLocaleString()} ${usage.totalTokens === 1 ? 'token' : 'tokens'}`;

@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  Copy,
   FilePlus2,
   FileUp,
   FolderPlus,
@@ -94,8 +95,10 @@ interface SidebarProps {
   onCloseMobile: () => void;
   onSelectPage: (pageId: string) => void;
   onCreatePage: (parentId: string, kind: PageKind) => void;
+  onDuplicatePage: (pageId: string) => void;
   onDeletePage: (pageId: string) => void;
   onMovePage: (draggedId: string, targetId: string, position: 'before' | 'inside' | 'after') => void;
+  expandPageRequest?: { ids: string[]; nonce: number } | null;
   onOpenImport: () => void;
   onOpenSettings: () => void;
   onLockWorkspace: () => void;
@@ -117,8 +120,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   onSelectPage,
   onCreatePage,
+  onDuplicatePage,
   onDeletePage,
   onMovePage,
+  expandPageRequest,
   onOpenImport,
   onOpenSettings,
   onLockWorkspace,
@@ -142,6 +147,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   useEffect(() => {
     writeSavedExpandedIds(projectKey, expandedIds);
   }, [projectKey, expandedIds]);
+
+  useEffect(() => {
+    if (!expandPageRequest || expandPageRequest.ids.length === 0) return;
+    setExpandedIds((prev) => {
+      const next = { ...prev };
+      for (const id of expandPageRequest.ids) {
+        if (id) next[id] = true;
+      }
+      return next;
+    });
+  }, [expandPageRequest]);
 
   useLayoutEffect(() => {
     const targetTop = savedScrollTopRef.current;
@@ -382,6 +398,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               aria-label={`Add sub-page inside ${page.title}`}
             >
               <Plus className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onDuplicatePage(page.id)}
+              className="p-1 rounded hover:bg-slate-300/60 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 hover:text-[var(--cx-accent)]"
+              title={
+                hasChildren
+                  ? `Duplicate ${page.kind === 'collection' ? 'collection' : 'page'} & sub-pages`
+                  : `Duplicate ${page.kind === 'collection' ? 'collection' : 'page'}`
+              }
+              aria-label={`Duplicate ${page.title}`}
+            >
+              <Copy className="w-3.5 h-3.5" />
             </button>
 
             {confirmDeleteId === page.id ? (

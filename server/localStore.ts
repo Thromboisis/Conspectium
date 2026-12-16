@@ -800,6 +800,198 @@ export function getPage(pageId: string): WikiPage | null {
   return JSON.parse(fs.readFileSync(targetFile, 'utf8')) as WikiPage;
 }
 
+function generateUniqueDuplicateId(kind: PageKind, usedIds: Set<string>): string {
+  const prefix = kind === 'collection' ? 'col' : 'page';
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+    if (!usedIds.has(candidate)) {
+      usedIds.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = `${prefix}-${crypto.randomBytes(8).toString('hex')}`;
+  usedIds.add(fallback);
+  return fallback;
+}
+
+function pickUniqueCopyTitle(baseTitle: string, existingSiblingTitles: Set<string>): string {
+  const cleanBase = baseTitle.trim().slice(0, 185) || 'Untitled Page';
+  const firstCandidate = `${cleanBase} (Copy)`;
+  if (!existingSiblingTitles.has(firstCandidate.toLowerCase())) {
+    return firstCandidate.slice(0, 200);
+  }
+  for (let n = 2; n <= 999; n++) {
+    const candidate = `${cleanBase} (Copy ${n})`;
+    if (!existingSiblingTitles.has(candidate.toLowerCase())) {
+      return candidate.slice(0, 200);
+    }
+  }
+  return `${cleanBase} (Copy ${Date.now().toString(36)})`.slice(0, 200);
+}
+
+function remapCopiedHtmlLinks(html: string, idMap: Map<string, string>): string {
+  if (!html || idMap.size === 0) return html;
+  return html.replace(
+    /data-page-id=(["'])([a-zA-Z0-9_-]{1,128})\1/g,
+    (full, quote: string, oldId: string) => {
+      const mapped = idMap.get(oldId);
+      return mapped ? `data-page-id=${quote}${mapped}${quote}` : full;
+    }
+  );
+}
+
+export function duplicatePageTree(input: {
+  pageId: string;
+  title?: string;
+  targetParentId?: string;
+  includeChildren?: boolean;
+}): {
+  rootPage: WikiPage;
+  createdPages: WikiPage[];
+  siblingMoves: Array<{ pageId: string; parentId: string; order: number }>;
+} {
+  if (!isValidId(input.pageId)) {
+    throw new Error('Invalid page ID.');
+  }
+  const dataDir = requireActiveDataDir();
+  ensureFolderInitialized(dataDir);
+  const pagesDir = getPagesDir(dataDir);
+
+  const allPages: WikiPage[] = [];
+  if (fs.existsSync(pagesDir)) {
+    for (const file of fs.readdirSync(pagesDir)) {
+      if (!file.endsWith('.json') || file.startsWith('.')) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(pagesDir, file), 'utf8')) as WikiPage;
+        if (parsed && parsed.id && isValidId(parsed.id)) {
+          allPages.push(parsed);
+        }
+      } catch {
+        // Ignore corrupt files
+      }
+    }
+  }
+
+  const pageById = new Map<string, WikiPage>(allPages.map((p) => [p.id, p]));
+  const sourcePage = pageById.get(input.pageId);
+  if (!sourcePage) {
+    throw new Error('Source page not found.');
+  }
+
+  const rawTargetParent =
+    input.targetParentId !== undefined ? String(input.targetParentId).trim() : sourcePage.parentId;
+  const targetParentId = rawTargetParent && pageById.has(rawTargetParent) ? rawTargetParent : '';
+
+  const childrenByParent = new Map<string, WikiPage[]>();
+  for (const p of allPages) {
+    const key = p.parentId && pageById.has(p.parentId) ? p.parentId : '';
+    const list = childrenByParent.get(key) || [];
+    list.push(p);
+    childrenByParent.set(key, list);
+  }
+  for (const list of childrenByParent.values()) {
+    list.sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+  }
+
+  const includeChildren = input.includeChildren !== false;
+  const nodesToCopy: WikiPage[] = [];
+  const visited = new Set<string>();
+  const collectSubtree = (node: WikiPage) => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+    nodesToCopy.push(node);
+    if (!includeChildren) return;
+    const kids = childrenByParent.get(node.id) || [];
+    for (const child of kids) {
+      collectSubtree(child);
+    }
+  };
+  collectSubtree(sourcePage);
+
+  // Prevent copying a collection inside itself or one of its own descendants
+  if (targetParentId && visited.has(targetParentId)) {
+    throw new Error('Cannot duplicate a collection inside itself.');
+  }
+
+  const usedIds = new Set<string>(allPages.map((p) => p.id));
+  const idMap = new Map<string, string>();
+  for (const node of nodesToCopy) {
+    idMap.set(node.id, generateUniqueDuplicateId(node.kind, usedIds));
+  }
+
+  const targetSiblings = [...(childrenByParent.get(targetParentId) || [])];
+  const siblingTitleSet = new Set(targetSiblings.map((s) => s.title.trim().toLowerCase()));
+  const requestedTitle = typeof input.title === 'string' ? input.title.trim().slice(0, 200) : '';
+  const rootTitle = requestedTitle || pickUniqueCopyTitle(sourcePage.title, siblingTitleSet);
+
+  let rootOrder: number;
+  const siblingMoves: Array<{ pageId: string; parentId: string; order: number }> = [];
+
+  if (targetParentId === sourcePage.parentId) {
+    const sourceIdx = targetSiblings.findIndex((s) => s.id === sourcePage.id);
+    const insertIdx = sourceIdx >= 0 ? sourceIdx + 1 : targetSiblings.length;
+    rootOrder = insertIdx;
+    targetSiblings.forEach((sib, idx) => {
+      const nextOrder = idx < insertIdx ? idx : idx + 1;
+      if (sib.order !== nextOrder) {
+        siblingMoves.push({ pageId: sib.id, parentId: targetParentId, order: nextOrder });
+      }
+    });
+  } else {
+    rootOrder =
+      targetSiblings.length > 0 ? Math.max(...targetSiblings.map((s) => s.order)) + 1 : 0;
+  }
+
+  const now = Date.now();
+  const createdPages: WikiPage[] = [];
+
+  for (const node of nodesToCopy) {
+    const isRoot = node.id === sourcePage.id;
+    const newId = idMap.get(node.id)!;
+    const newParentId = isRoot
+      ? targetParentId
+      : (idMap.get(node.parentId) ?? idMap.get(sourcePage.id)!);
+    const remappedHtml = remapCopiedHtmlLinks(node.contentHtml || '<p></p>', idMap);
+    const remappedLinkedIds = Array.from(
+      new Set(
+        (Array.isArray(node.linkedPageIds) ? node.linkedPageIds : [])
+          .map((lid) => idMap.get(lid) ?? lid)
+          .filter((lid) => isValidId(lid))
+      )
+    ).slice(0, 200);
+
+    const copiedPage: WikiPage = {
+      id: newId,
+      ownerId: node.ownerId || 'local',
+      title: isRoot ? rootTitle : node.title,
+      icon: String(node.icon ?? (node.kind === 'collection' ? '📁' : '📄')).slice(0, 16),
+      kind: node.kind === 'collection' ? 'collection' : 'page',
+      parentId: newParentId,
+      order: isRoot ? rootOrder : Math.max(0, Math.min(1000000, Math.floor(Number(node.order) || 0))),
+      contentHtml: remappedHtml.slice(0, 500000),
+      plainText: String(node.plainText || '').slice(0, 200000),
+      linkedPageIds: remappedLinkedIds,
+      styleSetId: node.styleSetId,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const targetFile = assertSafePathInside(pagesDir, path.join(pagesDir, `${newId}.json`));
+    writeJsonAtomic(targetFile, copiedPage);
+    createdPages.push(copiedPage);
+  }
+
+  if (siblingMoves.length > 0) {
+    reorderPages(siblingMoves);
+  }
+
+  return {
+    rootPage: createdPages[0],
+    createdPages,
+    siblingMoves,
+  };
+}
+
 export function updatePage(
   pageId: string,
   updates: {
@@ -1298,7 +1490,7 @@ function getTokenLogFile(dataDir: string): string {
 }
 
 function sanitizePricingSource(raw: unknown): AiPricingSource {
-  if (raw === 'local-free' || raw === 'unlisted' || raw === 'public-rate') {
+  if (raw === 'local-free' || raw === 'unlisted' || raw === 'public-rate' || raw === 'manual') {
     return raw;
   }
   return 'unlisted';
@@ -1311,7 +1503,8 @@ function sanitizeUsageSource(raw: unknown): AiTokenUsageSource {
     raw === 'inline-selection' ||
     raw === 'inline-cursor' ||
     raw === 'lore-index' ||
-    raw === 'tts'
+    raw === 'tts' ||
+    raw === 'manual-adjustment'
   ) {
     return raw;
   }
@@ -1345,13 +1538,16 @@ function readTokenLogEntries(dataDir: string): AiTokenUsageLogEntry[] {
         typeof e.totalTokens === 'number' && Number.isFinite(e.totalTokens)
           ? Math.max(0, Math.round(e.totalTokens))
           : promptTokens + outputTokens + thoughtsTokens;
+      const source = sanitizeUsageSource(e.source);
+      const pricingSource = sanitizePricingSource(e.pricingSource);
+      const allowSignedCost = source === 'manual-adjustment' || pricingSource === 'manual';
       list.push({
         id: e.id.slice(0, 128),
         createdAt:
           typeof e.createdAt === 'number' && Number.isFinite(e.createdAt)
             ? e.createdAt
             : Date.now(),
-        source: sanitizeUsageSource(e.source),
+        source,
         model: String(e.model || 'unknown').slice(0, 120),
         providerLabel: String(e.providerLabel || 'AI Co-Writer').slice(0, 120),
         pageId:
@@ -1367,7 +1563,9 @@ function readTokenLogEntries(dataDir: string): AiTokenUsageLogEntry[] {
         totalTokens,
         estimatedCostUsd:
           typeof e.estimatedCostUsd === 'number' && Number.isFinite(e.estimatedCostUsd)
-            ? Math.max(0, e.estimatedCostUsd)
+            ? allowSignedCost
+              ? Math.max(-100000, Math.min(100000, e.estimatedCostUsd))
+              : Math.max(0, e.estimatedCostUsd)
             : null,
         inputRatePer1M:
           typeof e.inputRatePer1M === 'number' && Number.isFinite(e.inputRatePer1M)
@@ -1377,7 +1575,7 @@ function readTokenLogEntries(dataDir: string): AiTokenUsageLogEntry[] {
           typeof e.outputRatePer1M === 'number' && Number.isFinite(e.outputRatePer1M)
             ? e.outputRatePer1M
             : undefined,
-        pricingSource: sanitizePricingSource(e.pricingSource),
+        pricingSource,
       });
     }
     return list.sort((a, b) => b.createdAt - a.createdAt);
@@ -1534,6 +1732,66 @@ export function recordAiTokenUsage(input: {
     entry,
     summary: summarizeTokenLogEntries(next),
   };
+}
+
+export function recordManualCostAdjustment(input: {
+  amountUsd: number;
+  note?: string;
+}): { entry: AiTokenUsageLogEntry; summary: AiTokenUsageSummary } {
+  const dataDir = requireActiveDataDir();
+  const amount = Number(input.amountUsd);
+  if (!Number.isFinite(amount) || Math.abs(amount) < 0.0001) {
+    throw new Error('Adjustment amount must be a non-zero USD value (at least $0.0001).');
+  }
+  if (Math.abs(amount) > 100000) {
+    throw new Error('Adjustment amount must be within -$100,000 to +$100,000.');
+  }
+  const roundedAmount = Math.round(amount * 10000) / 10000;
+  const cleanNote =
+    String(input.note || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200) || 'Manual billing adjustment';
+
+  const entry: AiTokenUsageLogEntry = {
+    id: `adj-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+    createdAt: Date.now(),
+    source: 'manual-adjustment',
+    model: 'manual-adjustment',
+    providerLabel: 'Manual Adjustment',
+    summary: cleanNote,
+    promptTokens: 0,
+    outputTokens: 0,
+    thoughtsTokens: 0,
+    totalTokens: 0,
+    estimatedCostUsd: roundedAmount,
+    pricingSource: 'manual',
+  };
+
+  const current = readTokenLogEntries(dataDir);
+  const next = [entry, ...current].slice(0, MAX_TOKEN_LOG_ENTRIES);
+  const logFile = getTokenLogFile(dataDir);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  writeJsonAtomic(logFile, { version: 1, entries: next } satisfies TokenLogFilePayload);
+
+  return {
+    entry,
+    summary: summarizeTokenLogEntries(next),
+  };
+}
+
+export function deleteAiTokenUsageEntry(entryId: string): AiTokenUsageSummary {
+  const dataDir = requireActiveDataDir();
+  const cleanId = String(entryId || '').trim();
+  if (!cleanId) {
+    throw new Error('Entry ID is required.');
+  }
+  const current = readTokenLogEntries(dataDir);
+  const next = current.filter((e) => e.id !== cleanId);
+  const logFile = getTokenLogFile(dataDir);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  writeJsonAtomic(logFile, { version: 1, entries: next } satisfies TokenLogFilePayload);
+  return summarizeTokenLogEntries(next);
 }
 
 export function clearAiTokenUsageLog(): AiTokenUsageSummary {

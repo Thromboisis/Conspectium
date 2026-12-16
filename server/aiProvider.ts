@@ -636,21 +636,47 @@ function normalizeGeminiUsage(
   raw:
     | {
         promptTokenCount?: number;
+        toolUsePromptTokenCount?: number;
         candidatesTokenCount?: number;
+        candidatesTokensDetails?: Array<{ modality?: string; tokenCount?: number }>;
         thoughtsTokenCount?: number;
         totalTokenCount?: number;
       }
     | undefined
 ): AiTokenUsage | undefined {
   if (!raw) return undefined;
-  const promptTokens =
+  const basePrompt =
     typeof raw.promptTokenCount === 'number' && Number.isFinite(raw.promptTokenCount)
       ? Math.max(0, Math.round(raw.promptTokenCount))
       : undefined;
-  const outputTokens =
+  const toolPrompt =
+    typeof raw.toolUsePromptTokenCount === 'number' &&
+    Number.isFinite(raw.toolUsePromptTokenCount) &&
+    raw.toolUsePromptTokenCount > 0
+      ? Math.max(0, Math.round(raw.toolUsePromptTokenCount))
+      : 0;
+  const promptTokens =
+    basePrompt !== undefined || toolPrompt > 0 ? (basePrompt || 0) + toolPrompt : undefined;
+
+  let outputTokens =
     typeof raw.candidatesTokenCount === 'number' && Number.isFinite(raw.candidatesTokenCount)
       ? Math.max(0, Math.round(raw.candidatesTokenCount))
       : undefined;
+
+  // Gemini TTS / multimodal responses may report output tokens via candidatesTokensDetails
+  if ((outputTokens === undefined || outputTokens === 0) && Array.isArray(raw.candidatesTokensDetails)) {
+    const detailsSum = raw.candidatesTokensDetails.reduce((acc, item) => {
+      const count =
+        typeof item?.tokenCount === 'number' && Number.isFinite(item.tokenCount)
+          ? Math.max(0, Math.round(item.tokenCount))
+          : 0;
+      return acc + count;
+    }, 0);
+    if (detailsSum > 0) {
+      outputTokens = detailsSum;
+    }
+  }
+
   const thoughtsTokens =
     typeof raw.thoughtsTokenCount === 'number' &&
     Number.isFinite(raw.thoughtsTokenCount) &&
@@ -661,8 +687,21 @@ function normalizeGeminiUsage(
     typeof raw.totalTokenCount === 'number' && Number.isFinite(raw.totalTokenCount)
       ? Math.max(0, Math.round(raw.totalTokenCount))
       : undefined;
-  const totalTokens =
-    rawTotal ?? (promptTokens || 0) + (outputTokens || 0) + (thoughtsTokens || 0);
+
+  // If totalTokenCount exceeds prompt + thoughts and candidatesTokenCount was omitted/0, infer output tokens
+  if (
+    (outputTokens === undefined || outputTokens === 0) &&
+    rawTotal !== undefined &&
+    promptTokens !== undefined
+  ) {
+    const inferredOutput = Math.max(0, rawTotal - promptTokens - (thoughtsTokens || 0));
+    if (inferredOutput > 0) {
+      outputTokens = inferredOutput;
+    }
+  }
+
+  const summedTotal = (promptTokens || 0) + (outputTokens || 0) + (thoughtsTokens || 0);
+  const totalTokens = rawTotal !== undefined ? Math.max(rawTotal, summedTotal) : summedTotal;
   if (totalTokens <= 0 && promptTokens === undefined && outputTokens === undefined) return undefined;
   return {
     promptTokens,
@@ -800,13 +839,18 @@ export async function generateAiCompletionWithUsage(params: {
     },
   });
 
+  const usage = normalizeGeminiUsage(response.usageMetadata);
   const text = response.text?.trim();
   if (!text) {
-    throw new Error('Gemini returned an empty response.');
+    const emptyErr = new Error('Gemini returned an empty response.') as Error & {
+      usage?: AiTokenUsage;
+    };
+    if (usage) emptyErr.usage = usage;
+    throw emptyErr;
   }
   return {
     text,
-    usage: normalizeGeminiUsage(response.usageMetadata),
+    usage,
   };
 }
 
@@ -1196,13 +1240,18 @@ export async function generateSpeechAudio(params: {
   const parts = response.candidates?.[0]?.content?.parts || [];
   const audioPart = parts.find((p) => p.inlineData?.data);
   const rawBase64 = audioPart?.inlineData?.data;
+  const geminiUsage = normalizeGeminiUsage(response.usageMetadata);
   if (!rawBase64) {
     const fallbackText = response.text?.trim();
-    throw new Error(
+    const emptyAudioErr = new Error(
       fallbackText
         ? `Gemini TTS did not return audio (${fallbackText.slice(0, 140)}).`
         : 'Gemini TTS returned an empty audio response.'
-    );
+    ) as Error & { usage?: AiTokenUsage; model?: string; voiceId?: string };
+    if (geminiUsage) emptyAudioErr.usage = geminiUsage;
+    emptyAudioErr.model = model;
+    emptyAudioErr.voiceId = voiceId;
+    throw emptyAudioErr;
   }
 
   const rawMime = (audioPart?.inlineData?.mimeType || 'audio/wav').toLowerCase();
@@ -1221,7 +1270,7 @@ export async function generateSpeechAudio(params: {
     finalMime = 'audio/wav';
   }
 
-  const usage = normalizeGeminiUsage(response.usageMetadata) || {
+  const usage = geminiUsage || {
     promptTokens: Math.max(1, Math.ceil(cleanText.length / 4)),
     outputTokens: Math.max(25, Math.round((cleanText.split(/\s+/).length / 2.6) * 25)),
     totalTokens:

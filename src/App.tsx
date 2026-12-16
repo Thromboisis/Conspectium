@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ChevronRight,
   Coins,
+  Copy,
   Eye,
   FileAudio,
   History,
@@ -21,6 +22,7 @@ import {
   deleteLocalPageTree,
   deleteLocalSavedColor,
   deleteLocalSnippet,
+  duplicateLocalPage,
   fetchLocalRevisions,
   fetchServerConfig,
   getSessionToken,
@@ -43,8 +45,10 @@ import {
   type WorkspaceSocketEvent,
 } from './lib/collabClient';
 import {
+  addAiTokenLogAdjustment,
   clearAiTokenLog,
   clearAiTtsCacheRemote,
+  deleteAiTokenLogEntry,
   deleteAiTtsCacheEntryRemote,
   fetchAiTokenLog,
   fetchAiTtsCacheRemote,
@@ -72,6 +76,7 @@ import {
   SettingsModal,
 } from './components/HistoryAndSettingsModals';
 import { StyleSetModal } from './components/StyleSetModal';
+import { DuplicatePageModal } from './components/DuplicatePageModal';
 import { CollaboratorPresenceBar } from './components/CollaboratorPresenceBar';
 import { ImportPagesModal } from './components/ImportPagesModal';
 import { TokenUsageModal } from './components/TokenUsageModal';
@@ -544,6 +549,11 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [duplicateTargetPageId, setDuplicateTargetPageId] = useState<string | null>(null);
+  const [sidebarExpandRequest, setSidebarExpandRequest] = useState<{
+    ids: string[];
+    nonce: number;
+  } | null>(null);
   const [tokenLogModalOpen, setTokenLogModalOpen] = useState(false);
   const [tokenLogLoading, setTokenLogLoading] = useState(false);
   const [tokenUsageSummary, setTokenUsageSummary] = useState<AiTokenUsageSummary>(
@@ -1742,6 +1752,19 @@ export default function App() {
     setTokenUsageSummary(next);
   }, []);
 
+  const handleAddTokenLogAdjustment = useCallback(
+    async (params: { amountUsd: number; note?: string }) => {
+      const next = await addAiTokenLogAdjustment(params);
+      setTokenUsageSummary(next);
+    },
+    []
+  );
+
+  const handleDeleteTokenLogEntry = useCallback(async (entryId: string) => {
+    const next = await deleteAiTokenLogEntry(entryId);
+    setTokenUsageSummary(next);
+  }, []);
+
   const handleRefreshTtsCache = useCallback(async () => {
     const next = await fetchAiTtsCacheRemote();
     setTtsCacheSummary(next);
@@ -1865,6 +1888,40 @@ export default function App() {
       }
     },
     [navigateToPage, pages]
+  );
+
+  const handleDuplicatePageConfirm = useCallback(
+    async (params: {
+      pageId: string;
+      title: string;
+      targetParentId: string;
+      includeChildren: boolean;
+    }) => {
+      const result = await duplicateLocalPage(params.pageId, {
+        title: params.title,
+        targetParentId: params.targetParentId,
+        includeChildren: params.includeChildren,
+      });
+      setPages((prev) => {
+        const moveMap = new Map(result.siblingMoves.map((m) => [m.pageId, m]));
+        const updatedExisting = prev.map((p) => {
+          const mv = moveMap.get(p.id);
+          return mv ? { ...p, parentId: mv.parentId, order: mv.order } : p;
+        });
+        const existingIds = new Set(updatedExisting.map((p) => p.id));
+        const uniqueNew = result.createdPages.filter((p) => !existingIds.has(p.id));
+        return [...updatedExisting, ...uniqueNew];
+      });
+      const expandIds: string[] = [];
+      if (params.targetParentId) expandIds.push(params.targetParentId);
+      if (result.createdPages.length > 1) expandIds.push(result.rootPage.id);
+      if (expandIds.length > 0) {
+        setSidebarExpandRequest({ ids: expandIds, nonce: Date.now() });
+      }
+      navigateToPage(result.rootPage.id);
+      setSidebarMobileOpen(false);
+    },
+    [navigateToPage]
   );
 
   const handleContentChange = useCallback(
@@ -2263,8 +2320,10 @@ export default function App() {
         onCreatePage={(parentId, kind) => {
           void handleCreatePage(parentId, kind);
         }}
+        onDuplicatePage={(pageId) => setDuplicateTargetPageId(pageId)}
         onDeletePage={handleDeletePage}
         onMovePage={handleMovePage}
+        expandPageRequest={sidebarExpandRequest}
         onOpenImport={() => setImportModalOpen(true)}
         onOpenSettings={() => setSettingsModalOpen(true)}
         onLockWorkspace={handleLockWorkspace}
@@ -2651,6 +2710,16 @@ export default function App() {
                             </button>
                           </>
                         )}
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setDuplicateTargetPageId(activePage.id)}
+                          className="inline-flex items-center gap-1 underline decoration-dotted underline-offset-2 hover:text-[var(--page-link)] transition-colors"
+                          title={`Duplicate this ${activePage.kind === 'collection' ? 'collection' : 'page'} (including nested sub-pages)`}
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>Duplicate</span>
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -2843,6 +2912,16 @@ export default function App() {
         onImportPages={handleImportPages}
       />
 
+      <DuplicatePageModal
+        open={Boolean(duplicateTargetPageId)}
+        sourcePage={
+          duplicateTargetPageId ? pages.find((p) => p.id === duplicateTargetPageId) ?? null : null
+        }
+        allPages={pages}
+        onClose={() => setDuplicateTargetPageId(null)}
+        onConfirm={handleDuplicatePageConfirm}
+      />
+
       <TokenUsageModal
         open={tokenLogModalOpen}
         onClose={() => setTokenLogModalOpen(false)}
@@ -2850,6 +2929,8 @@ export default function App() {
         loading={tokenLogLoading}
         onRefresh={handleRefreshTokenLog}
         onClear={handleClearTokenLog}
+        onAddAdjustment={handleAddTokenLogAdjustment}
+        onDeleteEntry={handleDeleteTokenLogEntry}
       />
 
       <AudioHistoryModal

@@ -45,11 +45,13 @@ import {
   createRevision,
   deleteAiChatSession,
   deleteAiInlineHistoryEntry,
+  deleteAiTokenUsageEntry,
   deletePages,
   deleteServerColor,
   deleteServerCustomTheme,
   deleteSnippet,
   deployExampleProject,
+  duplicatePageTree,
   getActiveDataDir,
   getAiTokenUsageSummary,
   getPage,
@@ -66,6 +68,7 @@ import {
   openExistingProject,
   recordAiInlineHistory,
   recordAiTokenUsage,
+  recordManualCostAdjustment,
   reorderPages,
   resolveMediaFilePath,
   saveAiChatSession,
@@ -612,6 +615,46 @@ export async function startCodexiaServer(
     }
   });
 
+  app.post('/api/pages/:pageId/duplicate', requireAppAuth, (req, res) => {
+    try {
+      const { pageId } = req.params;
+      const body = (req.body || {}) as {
+        title?: string;
+        targetParentId?: string;
+        includeChildren?: boolean;
+      };
+      const result = duplicatePageTree({
+        pageId,
+        title: typeof body.title === 'string' ? body.title : undefined,
+        targetParentId: typeof body.targetParentId === 'string' ? body.targetParentId : undefined,
+        includeChildren:
+          typeof body.includeChildren === 'boolean' ? body.includeChildren : true,
+      });
+      if (result.siblingMoves.length > 0) {
+        collabServer.broadcastWorkspaceEvent({
+          type: 'pages:reordered',
+          moves: result.siblingMoves,
+        });
+      }
+      for (const created of result.createdPages) {
+        collabServer.broadcastWorkspaceEvent({ type: 'page:created', page: created });
+      }
+      try {
+        const loaded = loadWorkspace();
+        if (loaded.hasActiveProject) {
+          syncLocalLoreIndex(loaded.pages, loaded.dataDir);
+        }
+      } catch {
+        // Non-fatal
+      }
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to duplicate page.',
+      });
+    }
+  });
+
   app.delete('/api/pages/:pageId', requireAppAuth, (req, res) => {
     try {
       const { pageId } = req.params;
@@ -793,31 +836,31 @@ export async function startCodexiaServer(
         res.status(400).json({ error: 'No Conspectium project is currently open.' });
         return;
       }
+      const aiInfo = getActiveAiInfo();
+      let tokenUsageSummary = undefined;
       const result = await refreshAiLoreSummaries({
         pages: loaded.pages,
         force: Boolean(force),
         dataDir: loaded.dataDir,
+        onBatchUsage: ({ usage, model, batchCount }) => {
+          try {
+            const recorded = recordAiTokenUsage({
+              source: 'lore-index',
+              model: model || aiInfo.model,
+              providerLabel: aiInfo.providerLabel,
+              summary: `Refreshed lore summaries (${batchCount} ${batchCount === 1 ? 'page' : 'pages'})`,
+              usage,
+            });
+            tokenUsageSummary = recorded.summary;
+            collabServer.broadcastWorkspaceEvent({
+              type: 'token-usage:updated',
+              summary: tokenUsageSummary,
+            });
+          } catch {
+            // Non-fatal
+          }
+        },
       });
-      let tokenUsageSummary = undefined;
-      if (result.tokenUsage && result.tokenUsage.totalTokens > 0) {
-        try {
-          const aiInfo = getActiveAiInfo();
-          const recorded = recordAiTokenUsage({
-            source: 'lore-index',
-            model: result.model || aiInfo.model,
-            providerLabel: aiInfo.providerLabel,
-            summary: `Refreshed lore summaries (${result.updatedCount} ${result.updatedCount === 1 ? 'page' : 'pages'})`,
-            usage: result.tokenUsage,
-          });
-          tokenUsageSummary = recorded.summary;
-          collabServer.broadcastWorkspaceEvent({
-            type: 'token-usage:updated',
-            summary: tokenUsageSummary,
-          });
-        } catch {
-          // Non-fatal
-        }
-      }
       res.json({
         updatedCount: result.updatedCount,
         status: result.status,
@@ -825,6 +868,25 @@ export async function startCodexiaServer(
         tokenUsageSummary,
       });
     } catch (err) {
+      const maybeUsage = (err as { usage?: { totalTokens?: number } } | null)?.usage;
+      if (maybeUsage && typeof maybeUsage.totalTokens === 'number' && maybeUsage.totalTokens > 0) {
+        try {
+          const aiInfo = getActiveAiInfo();
+          const recorded = recordAiTokenUsage({
+            source: 'lore-index',
+            model: aiInfo.model,
+            providerLabel: aiInfo.providerLabel,
+            summary: 'Lore summary refresh (incomplete response)',
+            usage: maybeUsage as Parameters<typeof recordAiTokenUsage>[0]['usage'],
+          });
+          collabServer.broadcastWorkspaceEvent({
+            type: 'token-usage:updated',
+            summary: recorded.summary,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
       const formatted = formatAiError(err);
       res.status(formatted.status).json({ error: formatted.message });
     }
@@ -1081,7 +1143,30 @@ export async function startCodexiaServer(
             return;
           }
 
-          // Auto-Fetch Mode: immediately load requested full pages and run Pass 2 seamlessly
+          // Auto-Fetch Mode: log Pass 1 immediately (so Pass 1 is never lost on Pass 2 errors and
+          // per-call context pricing tiers stay exact), then load requested pages and run Pass 2.
+          let tokenUsageSummary = undefined;
+          if (firstResult.usage && firstResult.usage.totalTokens > 0) {
+            try {
+              const recordedPass1 = recordAiTokenUsage({
+                source: 'chat-lookup',
+                model: effectiveModel,
+                providerLabel: aiInfo.providerLabel,
+                pageId: currentPageId || null,
+                pageTitle: currentPageTitle,
+                summary: `Auto-fetch lore check: ${chatPromptSummary}`,
+                usage: firstResult.usage,
+              });
+              tokenUsageSummary = recordedPass1.summary;
+              collabServer.broadcastWorkspaceEvent({
+                type: 'token-usage:updated',
+                summary: tokenUsageSummary,
+              });
+            } catch {
+              // Non-fatal
+            }
+          }
+
           const requestedIds = lookupRequest.pages.map((p) => p.id);
           const pass2Retrieval = buildSummaryFirstContext({
             currentPageId,
@@ -1106,20 +1191,18 @@ export async function startCodexiaServer(
             messages: trimmedMessages,
             model: effectiveModel,
           });
-          const combinedUsage = combineTokenUsage(firstResult.usage, finalResult.usage);
-          let tokenUsageSummary = undefined;
-          if (combinedUsage && combinedUsage.totalTokens > 0) {
+          if (finalResult.usage && finalResult.usage.totalTokens > 0) {
             try {
-              const recorded = recordAiTokenUsage({
+              const recordedPass2 = recordAiTokenUsage({
                 source: 'chat',
                 model: effectiveModel,
                 providerLabel: aiInfo.providerLabel,
                 pageId: currentPageId || null,
                 pageTitle: currentPageTitle,
                 summary: chatPromptSummary,
-                usage: combinedUsage,
+                usage: finalResult.usage,
               });
-              tokenUsageSummary = recorded.summary;
+              tokenUsageSummary = recordedPass2.summary;
               collabServer.broadcastWorkspaceEvent({
                 type: 'token-usage:updated',
                 summary: tokenUsageSummary,
@@ -1128,6 +1211,7 @@ export async function startCodexiaServer(
               // Non-fatal
             }
           }
+          const combinedUsage = combineTokenUsage(firstResult.usage, finalResult.usage);
 
           res.json({
             status: 'final',
@@ -1187,6 +1271,26 @@ export async function startCodexiaServer(
         tokenUsageSummary,
       });
     } catch (err) {
+      const maybeUsage = (err as { usage?: { totalTokens?: number } } | null)?.usage;
+      if (maybeUsage && typeof maybeUsage.totalTokens === 'number' && maybeUsage.totalTokens > 0) {
+        try {
+          const aiInfo = getActiveAiInfo();
+          const bodyModel = sanitizeModelId((req.body as { model?: string } | undefined)?.model);
+          const recorded = recordAiTokenUsage({
+            source: 'chat',
+            model: bodyModel || aiInfo.model,
+            providerLabel: aiInfo.providerLabel,
+            summary: 'Co-Writer chat (empty or blocked response)',
+            usage: maybeUsage as Parameters<typeof recordAiTokenUsage>[0]['usage'],
+          });
+          collabServer.broadcastWorkspaceEvent({
+            type: 'token-usage:updated',
+            summary: recorded.summary,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
       const formatted = formatAiError(err);
       res.status(formatted.status).json({ error: formatted.message });
     }
@@ -1427,6 +1531,26 @@ export async function startCodexiaServer(
         tokenUsageSummary,
       });
     } catch (err) {
+      const maybeUsage = (err as { usage?: { totalTokens?: number } } | null)?.usage;
+      if (maybeUsage && typeof maybeUsage.totalTokens === 'number' && maybeUsage.totalTokens > 0) {
+        try {
+          const aiInfo = getActiveAiInfo();
+          const bodyModel = sanitizeModelId((req.body as { model?: string } | undefined)?.model);
+          const recorded = recordAiTokenUsage({
+            source: 'inline-selection',
+            model: bodyModel || aiInfo.model,
+            providerLabel: aiInfo.providerLabel,
+            summary: 'Inline AI request (empty or blocked response)',
+            usage: maybeUsage as Parameters<typeof recordAiTokenUsage>[0]['usage'],
+          });
+          collabServer.broadcastWorkspaceEvent({
+            type: 'token-usage:updated',
+            summary: recorded.summary,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
       const formatted = formatAiError(err);
       res.status(formatted.status).json({ error: formatted.message });
     }
@@ -1625,6 +1749,33 @@ export async function startCodexiaServer(
         cacheError,
       });
     } catch (err) {
+      const maybeErr = err as {
+        usage?: { totalTokens?: number };
+        model?: string;
+        voiceId?: string;
+      } | null;
+      if (
+        maybeErr?.usage &&
+        typeof maybeErr.usage.totalTokens === 'number' &&
+        maybeErr.usage.totalTokens > 0
+      ) {
+        try {
+          const aiInfo = getActiveAiInfo();
+          const recorded = recordAiTokenUsage({
+            source: 'tts',
+            model: maybeErr.model || aiInfo.tts?.model || aiInfo.model,
+            providerLabel: aiInfo.providerLabel,
+            summary: `TTS request (no audio returned${maybeErr.voiceId ? ` · ${maybeErr.voiceId}` : ''})`,
+            usage: maybeErr.usage as Parameters<typeof recordAiTokenUsage>[0]['usage'],
+          });
+          collabServer.broadcastWorkspaceEvent({
+            type: 'token-usage:updated',
+            summary: recorded.summary,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
       const formatted = formatAiError(err);
       res.status(formatted.status).json({ error: formatted.message });
     }
@@ -1838,6 +1989,50 @@ export async function startCodexiaServer(
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to load AI token usage log.',
+      });
+    }
+  });
+
+  app.post('/api/ai/token-log/adjustment', requireAppAuth, (req, res) => {
+    try {
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Conspectium project is currently open.' });
+        return;
+      }
+      const body = (req.body || {}) as { amountUsd?: number; note?: string };
+      const recorded = recordManualCostAdjustment({
+        amountUsd: Number(body.amountUsd),
+        note: typeof body.note === 'string' ? body.note : undefined,
+      });
+      collabServer.broadcastWorkspaceEvent({
+        type: 'token-usage:updated',
+        summary: recorded.summary,
+      });
+      res.status(201).json(recorded);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to save manual cost adjustment.',
+      });
+    }
+  });
+
+  app.delete('/api/ai/token-log/:entryId', requireAppAuth, (req, res) => {
+    try {
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Conspectium project is currently open.' });
+        return;
+      }
+      const summary = deleteAiTokenUsageEntry(req.params.entryId);
+      collabServer.broadcastWorkspaceEvent({
+        type: 'token-usage:updated',
+        summary,
+      });
+      res.json({ ok: true, summary });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete token log entry.',
       });
     }
   });

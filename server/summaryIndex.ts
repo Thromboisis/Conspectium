@@ -342,6 +342,7 @@ export async function refreshAiLoreSummaries(params: {
   pages: WikiPage[];
   force?: boolean;
   dataDir?: string;
+  onBatchUsage?: (info: { usage: AiTokenUsage; model: string; batchCount: number }) => void;
 }): Promise<{
   updatedCount: number;
   status: LoreIndexStatus;
@@ -396,6 +397,13 @@ export async function refreshAiLoreSummaries(params: {
       messages: [{ role: 'user', content: batchPrompt }],
       model: activeModel,
     });
+    if (result.usage && result.usage.totalTokens > 0) {
+      params.onBatchUsage?.({
+        usage: result.usage,
+        model: activeModel,
+        batchCount: batch.length,
+      });
+    }
     totalUsage = combineTokenUsage(totalUsage, result.usage);
 
     const parsedBatch = parseAiSummaryBatchJson(result.text);

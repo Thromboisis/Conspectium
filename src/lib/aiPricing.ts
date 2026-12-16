@@ -49,7 +49,7 @@ const MODEL_PRICE_RULES: ModelPriceRule[] = [
     id: 'gemini-3.8-flash-lite-tts',
     match: /^gemini-3\.[68]-flash-lite-tts(?:$|-)/i,
     inputPer1M: 0.5,
-    outputPer1M: 6.0,
+    outputPer1M: 10.0,
     note: 'Gemini 3.8 Flash-Lite TTS API rate (text in / audio out)',
   },
   {
@@ -90,18 +90,25 @@ const MODEL_PRICE_RULES: ModelPriceRule[] = [
     note: 'Gemini 3.x Flash-Lite public API rate',
   },
   {
-    id: 'gemini-3.8-flash',
-    match: /^gemini-3\.[568]-flash(?:$|-)/i,
-    inputPer1M: 0.75,
-    outputPer1M: 3.75,
-    note: 'Gemini 3.x Flash introductory API rate',
-  },
-  {
     id: 'gemini-3.5-flash-lite',
     match: /^gemini-3\.5-flash-lite(?:$|-)/i,
     inputPer1M: 0.3,
     outputPer1M: 2.5,
     note: 'Gemini 3.5 Flash-Lite public API rate',
+  },
+  {
+    id: 'gemini-3.5-flash',
+    match: /^gemini-3\.5-flash(?:$|-)/i,
+    inputPer1M: 1.5,
+    outputPer1M: 9.0,
+    note: 'Gemini 3.5 Flash public API rate',
+  },
+  {
+    id: 'gemini-3.8-flash',
+    match: /^gemini-3\.[678]-flash(?:$|-)/i,
+    inputPer1M: 0.75,
+    outputPer1M: 3.75,
+    note: 'Gemini 3.x Flash introductory API rate',
   },
   {
     id: 'gemini-3.1-flash-lite',
@@ -162,6 +169,46 @@ const MODEL_PRICE_RULES: ModelPriceRule[] = [
     inputPer1M: 0.3,
     outputPer1M: 2.5,
     note: 'Gemini 2.5 Flash public API rate',
+  },
+
+  // Google Gemini 2.0 & rolling aliases
+  {
+    id: 'gemini-2.0-flash-lite',
+    match: /^gemini-2\.0-flash-lite(?:$|-)/i,
+    inputPer1M: 0.075,
+    outputPer1M: 0.3,
+    note: 'Gemini 2.0 Flash-Lite public API rate',
+  },
+  {
+    id: 'gemini-2.0-flash',
+    match: /^gemini-2\.0-flash(?:$|-)/i,
+    inputPer1M: 0.1,
+    outputPer1M: 0.4,
+    note: 'Gemini 2.0 Flash public API rate',
+  },
+  {
+    id: 'gemini-flash-lite-latest',
+    match: /^gemini-flash-lite-latest$/i,
+    inputPer1M: 0.25,
+    outputPer1M: 1.5,
+    note: 'Gemini Flash-Lite rolling alias rate',
+  },
+  {
+    id: 'gemini-flash-latest',
+    match: /^gemini-flash-latest$/i,
+    inputPer1M: 0.5,
+    outputPer1M: 3.0,
+    note: 'Gemini Flash rolling alias rate',
+  },
+  {
+    id: 'gemini-pro-latest',
+    match: /^gemini-pro-latest$/i,
+    inputPer1M: 2.0,
+    outputPer1M: 12.0,
+    highContextThreshold: 200_000,
+    highContextInputPer1M: 4.0,
+    highContextOutputPer1M: 18.0,
+    note: 'Gemini Pro rolling alias rate',
   },
 
   // Gemma open-weight models via Gemini API
@@ -367,11 +414,15 @@ export function estimateAiTokenCost(
     };
   }
 
-  // Fallback split if a provider reported totalTokens without prompt/output breakdown
+  // Fallback split if a provider reported totalTokens without prompt/output breakdown,
+  // or reported promptTokens + totalTokens while omitting candidatesTokenCount (e.g. audio/TTS responses).
   const hasBreakdown = promptTokens > 0 || outputTokens > 0 || thoughtsTokens > 0;
   const effectivePrompt = hasBreakdown ? promptTokens : Math.round(totalTokens * 0.75);
+  const unaccountedOutput = hasBreakdown
+    ? Math.max(0, totalTokens - effectivePrompt - outputTokens - thoughtsTokens)
+    : 0;
   const effectiveBillableOutput = hasBreakdown
-    ? outputTokens + thoughtsTokens
+    ? outputTokens + thoughtsTokens + unaccountedOutput
     : Math.max(0, totalTokens - effectivePrompt);
 
   const inputCostUsd = (effectivePrompt / 1_000_000) * rateInfo.inputRatePer1M;
@@ -391,27 +442,31 @@ export function estimateAiTokenCost(
 
 export function formatUsdCost(
   usd: number | null | undefined,
-  options?: { compact?: boolean }
+  options?: { compact?: boolean; signed?: boolean }
 ): string {
   if (usd === null || usd === undefined || !Number.isFinite(usd)) {
     return '—';
   }
-  if (usd <= 0) {
+  if (Math.abs(usd) < 1e-9) {
     return '$0.00';
   }
+  const isNegative = usd < 0;
+  const abs = Math.abs(usd);
+  const signPrefix = isNegative ? '-' : options?.signed ? '+' : '';
+
   if (options?.compact) {
-    if (usd < 0.01) {
-      return `$${usd.toFixed(3)}`;
+    if (abs < 0.01) {
+      return `${signPrefix}$${abs.toFixed(3)}`;
     }
-    return `$${usd.toFixed(2)}`;
+    return `${signPrefix}$${abs.toFixed(2)}`;
   }
-  if (usd < 0.0001) {
-    return '<$0.0001';
+  if (abs < 0.0001) {
+    return isNegative ? '>-$0.0001' : `${signPrefix}<$0.0001`;
   }
-  if (usd < 1) {
-    return `$${usd.toFixed(4)}`;
+  if (abs < 1) {
+    return `${signPrefix}$${abs.toFixed(4)}`;
   }
-  return `$${usd.toFixed(2)}`;
+  return `${signPrefix}$${abs.toFixed(2)}`;
 }
 
 export function formatCompactTokenCount(tokens: number): string {

@@ -492,9 +492,10 @@ export type AiTokenUsageSource =
   | 'inline-selection'
   | 'inline-cursor'
   | 'lore-index'
-  | 'tts';
+  | 'tts'
+  | 'manual-adjustment';
 
-export type AiPricingSource = 'public-rate' | 'local-free' | 'unlisted';
+export type AiPricingSource = 'public-rate' | 'local-free' | 'unlisted' | 'manual';
 
 export interface AiTokenCostEstimate {
   estimatedCostUsd: number | null;
