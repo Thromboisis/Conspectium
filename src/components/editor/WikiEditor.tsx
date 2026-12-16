@@ -83,6 +83,7 @@ import {
   Underline as UnderlineIcon,
   Undo2,
   Volume2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { computeSpeechTextHash, prepareMarkdownForSpeech } from '../../lib/ttsUtils';
@@ -139,6 +140,9 @@ import {
   extractPlainText,
   formatRelativeTime,
   getBacklinks,
+  hasRichHtmlFormatting,
+  looksLikeMarkdown,
+  markdownToEditorInsertHtml,
   markdownToRichHtml,
   sanitizeWikiHtml,
 } from '../../lib/wikiUtils';
@@ -426,6 +430,11 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const handleMediaFilesUploadRef = useRef<(files: File[], dropPos?: number) => Promise<void>>(
     async () => {}
   );
+  const handleMarkdownPasteRef = useRef<(plainText: string, htmlText: string) => boolean>(
+    () => false
+  );
+  const allPagesRef = useRef(allPages);
+  allPagesRef.current = allPages;
   const onContentChangeRef = useRef(onContentChange);
   onContentChangeRef.current = onContentChange;
 
@@ -475,6 +484,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     initialDraft: SnippetDraft | null;
   }>({ open: false, initialView: 'manage', initialDraft: null });
   const [selectionBarPos, setSelectionBarPos] = useState<FloatingPos | null>(null);
+  const [selectionHasMarkdown, setSelectionHasMarkdown] = useState(false);
   const [triggerMenu, setTriggerMenu] = useState<TriggerMenuState | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [mediaDialogKind, setMediaDialogKind] = useState<'image' | 'video' | null>(null);
@@ -482,6 +492,13 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     kind: 'uploading' | 'error';
     message: string;
   } | null>(null);
+  const [markdownPasteNotice, setMarkdownPasteNotice] = useState<{
+    rawText: string;
+    from: number;
+    to: number;
+    inlineOnly: boolean;
+  } | null>(null);
+  const markdownPasteTimerRef = useRef<number | null>(null);
 
   // Inline "Ask AI" state (supports both selected text rewrite and cursor-position drafting)
   const [inlinePromptOpen, setInlinePromptOpen] = useState(false);
@@ -822,10 +839,18 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
           file.type.startsWith('video/') ||
           /\.(png|jpe?g|gif|webp|mp4|webm|mov|m4v|ogv)$/i.test(file.name)
         );
-        if (files.length === 0) return false;
-        event.preventDefault();
-        void handleMediaFilesUploadRef.current(files);
-        return true;
+        if (files.length > 0) {
+          event.preventDefault();
+          void handleMediaFilesUploadRef.current(files);
+          return true;
+        }
+        const plainText = event.clipboardData?.getData('text/plain') || '';
+        const htmlText = event.clipboardData?.getData('text/html') || '';
+        if (plainText && handleMarkdownPasteRef.current(plainText, htmlText)) {
+          event.preventDefault();
+          return true;
+        }
+        return false;
       },
     },
   });
@@ -871,6 +896,12 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       if (!empty && to - from > 0 && containerRef.current) {
         const selectedText = ed.state.doc.textBetween(from, to, ' ').trim();
         if (selectedText.length > 0) {
+          const selectedMultiline = ed.state.doc.textBetween(from, to, '\n', '\n');
+          setSelectionHasMarkdown(
+            ed.isEditable &&
+              !ed.isActive('codeBlock') &&
+              looksLikeMarkdown(selectedMultiline, { allowSingleListItem: true })
+          );
           try {
             const startCoords = ed.view.coordsAtPos(from);
             const endCoords = ed.view.coordsAtPos(to);
@@ -897,9 +928,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       }
       if (!inlinePromptOpen) {
         setSelectionBarPos(null);
+        setSelectionHasMarkdown(false);
       }
     },
-    [inlinePromptOpen]
+    [inlinePromptOpen, tts?.supported]
   );
 
   const detectTriggers = useCallback(
@@ -1064,9 +1096,46 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       clearInlinePreview();
       setInlineError(null);
       setMediaDialogKind(null);
+      setMarkdownPasteNotice(null);
+      setSelectionHasMarkdown(false);
       setSnippetModalState((prev) => ({ ...prev, open: false }));
     }
   }, [editor, editable]);
+
+  handleMarkdownPasteRef.current = (plainText: string, htmlText: string): boolean => {
+    if (!editor || editor.isDestroyed || !editor.isEditable) return false;
+    if (editor.isActive('codeBlock')) return false;
+    if (!plainText.trim()) return false;
+    if (htmlText && hasRichHtmlFormatting(htmlText)) return false;
+    if (!looksLikeMarkdown(plainText)) return false;
+
+    const { $from, from, to } = editor.state.selection;
+    const inlineOnly =
+      $from.parent.isTextblock &&
+      $from.parent.textContent.trim().length > 0 &&
+      !/\r?\n/.test(plainText.trim());
+    const insertHtml = markdownToEditorInsertHtml(plainText, allPagesRef.current, inlineOnly);
+    if (!insertHtml) return false;
+
+    const insertAnchor = Math.min(from, to);
+    editor.chain().focus().insertContent(insertHtml).run();
+    const afterTo = editor.state.selection.to;
+
+    if (markdownPasteTimerRef.current !== null) {
+      window.clearTimeout(markdownPasteTimerRef.current);
+    }
+    setMarkdownPasteNotice({
+      rawText: plainText,
+      from: insertAnchor,
+      to: Math.max(insertAnchor, afterTo),
+      inlineOnly,
+    });
+    markdownPasteTimerRef.current = window.setTimeout(() => {
+      markdownPasteTimerRef.current = null;
+      setMarkdownPasteNotice(null);
+    }, 7500);
+    return true;
+  };
 
   handleMediaFilesUploadRef.current = async (files: File[], dropPos?: number) => {
     if (!editor || editor.isDestroyed || !editor.isEditable || files.length === 0) return;
@@ -1214,10 +1283,60 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     });
   }, [captureCurrentSelection, page.id, page.title, tts]);
 
+  const handleRevertMarkdownPaste = useCallback(() => {
+    if (!editor || editor.isDestroyed || !markdownPasteNotice) return;
+    const docSize = editor.state.doc.content.size;
+    const from = Math.max(0, Math.min(markdownPasteNotice.from, docSize));
+    const to = Math.max(from, Math.min(markdownPasteNotice.to, docSize));
+    const lines = markdownPasteNotice.rawText.replace(/\r\n/g, '\n').split('\n');
+    const contentNodes =
+      lines.length === 1
+        ? { type: 'text', text: lines[0] }
+        : lines.map((line) => ({
+            type: 'paragraph',
+            content: line ? [{ type: 'text', text: line }] : [],
+          }));
+    const chain = editor.chain().focus().deleteRange({ from, to });
+    if (!markdownPasteNotice.inlineOnly) {
+      chain.setParagraph();
+    }
+    chain.insertContent(contentNodes).run();
+    if (markdownPasteTimerRef.current !== null) {
+      window.clearTimeout(markdownPasteTimerRef.current);
+      markdownPasteTimerRef.current = null;
+    }
+    setMarkdownPasteNotice(null);
+  }, [editor, markdownPasteNotice]);
+
+  const handleFormatSelectedMarkdown = useCallback(() => {
+    if (!editor || editor.isDestroyed || !editor.isEditable) return;
+    const { from, to, empty } = editor.state.selection;
+    if (empty || to <= from) return;
+    const rawSelected = editor.state.doc.textBetween(from, to, '\n', '\n');
+    if (!rawSelected.trim() || !looksLikeMarkdown(rawSelected, { allowSingleListItem: true })) {
+      return;
+    }
+    const { $from, $to } = editor.state.selection;
+    const inlineOnly =
+      $from.sameParent($to) &&
+      $from.parent.isTextblock &&
+      ($from.start() < from || to < $from.end()) &&
+      !/\r?\n/.test(rawSelected.trim());
+    const html = markdownToEditorInsertHtml(rawSelected, allPages, inlineOnly);
+    if (!html) return;
+    onSnapshotBeforeRewrite('Before formatting Markdown selection');
+    editor.chain().focus().deleteRange({ from, to }).insertContentAt(from, html).run();
+    setSelectionBarPos(null);
+    setSelectionHasMarkdown(false);
+  }, [allPages, editor, onSnapshotBeforeRewrite]);
+
   useEffect(() => {
     return () => {
       if (addedContextTimerRef.current !== null) {
         window.clearTimeout(addedContextTimerRef.current);
+      }
+      if (markdownPasteTimerRef.current !== null) {
+        window.clearTimeout(markdownPasteTimerRef.current);
       }
     };
   }, []);
@@ -4165,6 +4284,18 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             </button>
           )}
 
+          {editable && selectionHasMarkdown && (
+            <button
+              type="button"
+              onClick={handleFormatSelectedMarkdown}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
+              title="Convert selected Markdown syntax into formatted headings, lists, tables, and styling"
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              <span>Format Markdown</span>
+            </button>
+          )}
+
           {tts?.supported && (
             <button
               type="button"
@@ -4349,6 +4480,32 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {editable && markdownPasteNotice && (
+        <div className="mb-3 rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3.5 py-2 text-xs flex flex-wrap items-center justify-between gap-2 cx-heading">
+          <div className="flex items-center gap-2 min-w-0">
+            <Wand2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Pasted Markdown was converted to formatted wiki text.</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleRevertMarkdownPaste}
+              className="px-2 py-1 rounded-md text-[11px] font-medium border cx-border cx-canvas hover:border-[var(--cx-accent)] transition-colors"
+            >
+              Keep raw text
+            </button>
+            <button
+              type="button"
+              onClick={() => setMarkdownPasteNotice(null)}
+              className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10"
+              aria-label="Dismiss"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

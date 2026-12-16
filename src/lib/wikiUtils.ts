@@ -303,6 +303,108 @@ export function markdownToRichHtml(
   return sanitizeWikiHtml(enhanced);
 }
 
+export function looksLikeMarkdown(
+  text: string,
+  options?: { allowSingleListItem?: boolean }
+): boolean {
+  const normalized = String(text || '').replace(/\r\n/g, '\n').trim();
+  if (normalized.length < 2) return false;
+
+  // 1. ATX headings (# Heading)
+  if (/^[ \t]{0,3}#{1,6}[ \t]+\S/m.test(normalized)) return true;
+
+  // 2. Fenced code blocks (``` or ~~~)
+  if (/^[ \t]{0,3}(?:`{3,}|~{3,})/m.test(normalized)) return true;
+
+  // 3. Blockquotes (> Quote)
+  if (/^[ \t]{0,3}>[ \t]+\S/m.test(normalized)) return true;
+
+  // 4. GFM Tables (header | row + separator --- row)
+  if (
+    /^\|?[^\n|]*\|[^\n]*\n\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)*\|?[ \t]*$/m.test(
+      normalized
+    )
+  ) {
+    return true;
+  }
+
+  // 5. Task lists (- [ ] / - [x])
+  if (/^[ \t]{0,3}[-*+][ \t]+\[[ xX]\][ \t]+\S/m.test(normalized)) return true;
+
+  // 6. Horizontal rules (--- / *** / ___)
+  if (/^[ \t]{0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/m.test(normalized)) return true;
+
+  // 7. Markdown links / images ([text](url) or ![alt](url))
+  if (/!?\[[^\]\n]+\]\((?:https?:\/\/|\/|#|mailto:)[^)\s]+\)/.test(normalized)) return true;
+
+  // 8. Wiki page links ([[Page Title]])
+  if (/\[\[[^\]\n]+\]\]/.test(normalized)) return true;
+
+  // 9. Inline formatting (**bold**, __bold__, ~~strike~~, `code`, *italic*)
+  if (/(\*\*|___?)(?=\S)[^\n]*?\S\1/.test(normalized)) return true;
+  if (/~~(?=\S)[^\n]*?\S~~/.test(normalized)) return true;
+  if (/`[^`\n]+`/.test(normalized)) return true;
+  if (/(?:^|[\s(>])\*[^\s*][^*\n]*?\S\*(?=[\s.,;:!?<)]|$)/.test(normalized)) return true;
+
+  // 10. Bullet or numbered lists (require 2+ list lines by default to avoid splitting inline dashes)
+  const listMatches = normalized.match(/^[ \t]{0,3}(?:[-*+]|\d{1,3}\.)[ \t]+\S/gm);
+  const minListLines = options?.allowSingleListItem ? 1 : 2;
+  if (listMatches && listMatches.length >= minListLines) return true;
+
+  return false;
+}
+
+export function hasRichHtmlFormatting(html: string): boolean {
+  const trimmed = String(html || '').trim();
+  if (!trimmed) return false;
+
+  // Semantic HTML elements produced by rich text editors, docs, or web pages
+  if (
+    /<(h[1-6]|strong|b|em|i|u|s|del|mark|ul|ol|li|table|thead|tbody|tr|th|td|blockquote|hr|a\b[^>]*href=|img\b[^>]*src=)[\s>]/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+
+  if (/data-wiki-link\b/i.test(trimmed)) return true;
+
+  // Code editors (e.g. VS Code) wrap copied plain markdown in a monospace container with colored <span>s
+  const looksLikeCodeEditorWrapper =
+    /font-family\s*:\s*[^;]*(?:consolas|menlo|monaco|courier|monospace)/i.test(trimmed) ||
+    /^\s*<pre[\s>]/i.test(trimmed);
+
+  if (
+    !looksLikeCodeEditorWrapper &&
+    /(?:font-weight\s*:\s*(?:bold|[6-9]00)|font-style\s*:\s*italic|text-decoration\s*:\s*[^;]*(?:underline|line-through))/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function markdownToEditorInsertHtml(
+  markdown: string,
+  pages: WikiPage[],
+  inlineOnly = false
+): string {
+  let html = markdownToRichHtml(markdown, pages, '#1a73e8');
+  // TipTap editor headings support levels 1-4; keep h5/h6 as h4 rather than dropping to plain paragraphs
+  html = html.replace(/<(\/?)h[56](\b[^>]*)>/gi, '<$1h4$2>');
+
+  const trimmed = html.trim();
+  if (inlineOnly) {
+    const singlePara = trimmed.match(/^<p>([\s\S]*)<\/p>$/i);
+    if (singlePara && !/<\/?p[\s>]/i.test(singlePara[1])) {
+      return singlePara[1];
+    }
+  }
+  return trimmed;
+}
+
 function escapeHtml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
