@@ -1,4 +1,4 @@
-import { Extension, Mark, Node, mergeAttributes } from '@tiptap/core';
+import { Extension, Mark, Node, mergeAttributes, nodeInputRule } from '@tiptap/core';
 import Table, { TableView } from '@tiptap/extension-table';
 import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
@@ -15,6 +15,10 @@ import {
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { ReactNodeViewRenderer, type Editor } from '@tiptap/react';
 import {
+  normalizeEmbedView,
+  parseEntityEmbedAttributes,
+} from '../../lib/entitySchemaUtils';
+import {
   isAllowedVideoIframeSrc,
   normalizeMediaAlign,
   normalizeMediaWidth,
@@ -23,7 +27,8 @@ import {
   type MediaAlignPreset,
   type MediaWidthPreset,
 } from '../../lib/wikiUtils';
-import { isCellColorDark, parseCssColorToHex } from '../../types/wiki';
+import { isCellColorDark, parseCssColorToHex, type EntityEmbedView } from '../../types/wiki';
+import { EntityEmbedNodeView } from './EntityEmbedNodeView';
 import { MediaImageNodeView, MediaVideoNodeView } from './MediaNodeViews';
 
 declare module '@tiptap/core' {
@@ -72,6 +77,16 @@ declare module '@tiptap/core' {
         caption?: string;
         width?: MediaWidthPreset;
         align?: MediaAlignPreset;
+      }) => ReturnType;
+    };
+    entityEmbed: {
+      setEntityEmbed: (attrs: {
+        schema?: string;
+        id?: string;
+        view?: EntityEmbedView;
+        filter?: string;
+        valor?: string;
+        activeNodes?: string;
       }) => ReturnType;
     };
   }
@@ -1904,4 +1919,128 @@ export const WikiVideoExtension = Node.create({
     });
   },
 });
+
+/**
+ * Reusable inline `<EntityEmbed />` block node for embedding structured database records
+ * (Foci, Aspect, Character Loadout, or custom schemas) directly inside any wiki page.
+ */
+export const EntityEmbedExtension = Node.create({
+  name: 'entityEmbed',
+  group: 'block',
+  atom: true,
+  draggable: true,
+
+  addAttributes() {
+    return {
+      schema: { default: '' },
+      id: { default: '' },
+      view: { default: 'drawer' },
+      filter: { default: '' },
+      valor: { default: '' },
+      activeNodes: { default: '' },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-entity-embed]',
+        getAttrs: (el) => {
+          if (typeof el === 'string') return false;
+          return {
+            schema: (el.getAttribute('data-entity-schema') || '').trim(),
+            id: (el.getAttribute('data-entity-id') || '').trim(),
+            view: normalizeEmbedView(el.getAttribute('data-entity-view'), 'drawer'),
+            filter: (el.getAttribute('data-entity-filter') || '').trim(),
+            valor: (el.getAttribute('data-entity-valor') || '').trim(),
+            activeNodes: (el.getAttribute('data-entity-active-nodes') || '').trim(),
+          };
+        },
+      },
+      {
+        tag: 'entityembed',
+        getAttrs: (el) => {
+          if (typeof el === 'string') return false;
+          return {
+            schema: (el.getAttribute('schema') || '').trim(),
+            id: (el.getAttribute('id') || '').trim(),
+            view: normalizeEmbedView(el.getAttribute('view'), 'drawer'),
+            filter: (el.getAttribute('filter') || '').trim(),
+            valor: (el.getAttribute('valor') || '').trim(),
+            activeNodes: (
+              el.getAttribute('activenodes') ||
+              el.getAttribute('active-nodes') ||
+              ''
+            ).trim(),
+          };
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    const attrs: Record<string, string> = {
+      'data-entity-embed': 'true',
+      'data-entity-schema': String(HTMLAttributes.schema || '').trim(),
+      'data-entity-id': String(HTMLAttributes.id || '').trim(),
+      'data-entity-view': normalizeEmbedView(HTMLAttributes.view, 'drawer'),
+    };
+    const filter = String(HTMLAttributes.filter || '').trim();
+    const valor = String(HTMLAttributes.valor || '').trim();
+    const activeNodes = String(HTMLAttributes.activeNodes || '').trim();
+    if (filter) attrs['data-entity-filter'] = filter;
+    if (valor) attrs['data-entity-valor'] = valor;
+    if (activeNodes) attrs['data-entity-active-nodes'] = activeNodes;
+    return ['div', attrs];
+  },
+
+  addCommands() {
+    return {
+      setEntityEmbed:
+        (attrs) =>
+        ({ commands }) =>
+          commands.insertContent({
+            type: this.name,
+            attrs: {
+              schema: String(attrs.schema || '').trim().slice(0, 80),
+              id: String(attrs.id || '').trim().slice(0, 128),
+              view: normalizeEmbedView(attrs.view, 'drawer'),
+              filter: String(attrs.filter || '').trim().slice(0, 160),
+              valor: String(attrs.valor || '').trim().slice(0, 16),
+              activeNodes: String(attrs.activeNodes || '').trim().slice(0, 1000),
+            },
+          }),
+    };
+  },
+
+  addInputRules() {
+    return [
+      nodeInputRule({
+        find: /<EntityEmbed\b([^>]*)\/>$/i,
+        type: this.type,
+        getAttributes: (match) => {
+          const parsed = parseEntityEmbedAttributes(match[1] || '');
+          return {
+            schema: parsed.schema,
+            id: parsed.id,
+            view: parsed.view,
+            filter: parsed.filter,
+            valor: parsed.valor,
+            activeNodes: parsed.activeNodes,
+          };
+        },
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(EntityEmbedNodeView, {
+      stopEvent: ({ event }) => {
+        const target = event.target as HTMLElement | null;
+        return Boolean(target?.closest('input, textarea, button, select, table, tr, td, th'));
+      },
+    });
+  },
+});
+
 

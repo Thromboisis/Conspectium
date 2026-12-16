@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Coins,
   Copy,
+  Database,
   Eye,
   FileAudio,
   History,
@@ -19,16 +20,22 @@ import {
 import {
   clearSessionToken,
   createLocalPage,
+  deleteLocalEntity,
+  deleteLocalEntitySchema,
   deleteLocalPageTree,
   deleteLocalSavedColor,
   deleteLocalSnippet,
   duplicateLocalPage,
+  exportLocalWorkspaceBackup,
   fetchLocalRevisions,
   fetchServerConfig,
   getSessionToken,
+  importLocalWorkspaceBackup,
   loadLocalWorkspace,
   loginWithPassword,
   reorderLocalPages,
+  saveLocalEntity,
+  saveLocalEntitySchema,
   saveLocalRevision,
   saveLocalSavedColor,
   saveLocalSnippet,
@@ -84,6 +91,10 @@ import { AudioHistoryModal } from './components/AudioHistoryModal';
 import { TtsPlayerBar } from './components/TtsPlayerBar';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { DatabaseView } from './components/DatabaseView';
+import { EntityDetailModal, EntityQuickCreateModal } from './components/EntityModals';
+import { EntityEmbedProvider } from './lib/entityEmbedContext';
+import { findSchemaByRef } from './lib/entitySchemaUtils';
 import { useWikiTts } from './hooks/useWikiTts';
 import {
   computeSpeechTextHash,
@@ -111,6 +122,9 @@ import {
   type AiTokenUsageSummary,
   type CustomThemeColors,
   type CustomThemeDefinition,
+  type EntityRecord,
+  type EntitySchema,
+  type EntitySchemaField,
   type PageKind,
   type PageRevision,
   type PageStyleSet,
@@ -503,6 +517,17 @@ export default function App() {
   const [profile, setProfile] = useState<WorkspaceProfile | null>(null);
   const [pages, setPages] = useState<WikiPage[]>([]);
   const [snippets, setSnippets] = useState<WikiSnippet[]>([]);
+  const [schemas, setSchemas] = useState<EntitySchema[]>([]);
+  const [entities, setEntities] = useState<EntityRecord[]>([]);
+  const [activeView, setActiveView] = useState<'wiki' | 'database'>('wiki');
+  const [databaseFocusSchemaId, setDatabaseFocusSchemaId] = useState<string | null>(null);
+  const [databaseEditEntityId, setDatabaseEditEntityId] = useState<string | null>(null);
+  const [inspectedEntity, setInspectedEntity] = useState<EntityRecord | null>(null);
+  const [quickCreateState, setQuickCreateState] = useState<{
+    open: boolean;
+    schemaId: string;
+    onCreated?: (entity: EntityRecord) => void;
+  }>({ open: false, schemaId: '' });
   const [activePageId, setActivePageId] = useState<string | null>(null);
   const [navState, setNavState] = useState<{ stack: string[]; index: number }>({
     stack: [],
@@ -1109,6 +1134,7 @@ export default function App() {
         captureCurrentPageScroll();
         activeScrollOwnerRef.current = null;
       }
+      setActiveView('wiki');
       setActivePageId(pageId);
       setNavState((prev) => {
         if (prev.index >= 0 && prev.stack[prev.index] === pageId) {
@@ -1158,6 +1184,7 @@ export default function App() {
       captureCurrentPageScroll();
       activeScrollOwnerRef.current = null;
     }
+    setActiveView('wiki');
     setNavState((prev) => ({ ...prev, index: prevHistoryPage.index }));
     setActivePageId(prevHistoryPage.page.id);
   }, [prevHistoryPage, captureCurrentPageScroll]);
@@ -1168,6 +1195,7 @@ export default function App() {
       captureCurrentPageScroll();
       activeScrollOwnerRef.current = null;
     }
+    setActiveView('wiki');
     setNavState((prev) => ({ ...prev, index: nextHistoryPage.index }));
     setActivePageId(nextHistoryPage.page.id);
   }, [nextHistoryPage, captureCurrentPageScroll]);
@@ -1242,6 +1270,8 @@ export default function App() {
       setProfile(ws?.profile ?? null);
       setPages(safePages);
       setSnippets(Array.isArray(ws?.snippets) ? ws.snippets : []);
+      setSchemas(Array.isArray(ws?.schemas) ? ws.schemas : []);
+      setEntities(Array.isArray(ws?.entities) ? ws.entities : []);
       setTokenUsageSummary(ws?.tokenUsage || EMPTY_TOKEN_USAGE_SUMMARY);
       setTtsCacheSummary(ws?.ttsCache ?? null);
       if (ws?.ai) setAiInfo(ws.ai);
@@ -1430,6 +1460,16 @@ export default function App() {
 
       if (event.type === 'snippets:updated' && Array.isArray(event.snippets)) {
         setSnippets(event.snippets);
+        return;
+      }
+
+      if (event.type === 'schemas:updated' && Array.isArray(event.schemas)) {
+        setSchemas(event.schemas);
+        return;
+      }
+
+      if (event.type === 'entities:updated' && Array.isArray(event.entities)) {
+        setEntities(event.entities);
         return;
       }
 
@@ -1723,12 +1763,121 @@ export default function App() {
     clearSessionToken();
     setPages([]);
     setSnippets([]);
+    setSchemas([]);
+    setEntities([]);
+    setActiveView('wiki');
+    setInspectedEntity(null);
     setTokenUsageSummary(EMPTY_TOKEN_USAGE_SUMMARY);
     setTtsCacheSummary(null);
     setProfile(null);
     resetNavHistory(null);
     setBootState('locked');
   };
+
+  const handleSaveEntitySchema = useCallback(
+    async (payload: {
+      id: string;
+      name: string;
+      icon: string;
+      description: string;
+      fields: EntitySchemaField[];
+    }): Promise<EntitySchema> => {
+      const result = await saveLocalEntitySchema(payload);
+      setSchemas(result.schemas);
+      return result.schema;
+    },
+    []
+  );
+
+  const handleDeleteEntitySchema = useCallback(async (schemaId: string): Promise<void> => {
+    const result = await deleteLocalEntitySchema(schemaId);
+    setSchemas(result.schemas);
+    setEntities(result.entities);
+  }, []);
+
+  const handleSaveEntity = useCallback(
+    async (payload: {
+      id?: string;
+      schemaId: string;
+      name: string;
+      data: Record<string, unknown>;
+    }): Promise<EntityRecord> => {
+      const result = await saveLocalEntity(payload);
+      setEntities(result.entities);
+      return result.entity;
+    },
+    []
+  );
+
+  const handleDeleteEntity = useCallback(async (entityId: string): Promise<void> => {
+    const remaining = await deleteLocalEntity(entityId);
+    setEntities(remaining);
+    setInspectedEntity((prev) => (prev?.id === entityId ? null : prev));
+  }, []);
+
+  const handleOpenDatabase = useCallback(
+    (schemaId?: string | null, editEntityId?: string | null) => {
+      setDatabaseFocusSchemaId(schemaId ?? null);
+      setDatabaseEditEntityId(editEntityId ?? null);
+      setActiveView('database');
+    },
+    []
+  );
+
+  const handleEditEntityInDatabase = useCallback(
+    (entity: EntityRecord) => {
+      setInspectedEntity(null);
+      handleOpenDatabase(entity.schemaId, entity.id);
+    },
+    [handleOpenDatabase]
+  );
+
+  const handleOpenQuickCreateEntity = useCallback(
+    (schemaId: string, onCreated: (created: EntityRecord) => void) => {
+      setQuickCreateState({
+        open: true,
+        schemaId,
+        onCreated,
+      });
+    },
+    []
+  );
+
+  const handleExportWorkspaceBackup = useCallback(async () => {
+    const payload = await exportLocalWorkspaceBackup();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const slug = (profile?.workspaceName || 'conspectium')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'conspectium';
+    const stamp = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slug}-backup-${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [profile?.workspaceName]);
+
+  const handleImportWorkspaceBackup = useCallback(
+    async (file: File): Promise<string> => {
+      const raw = await file.text();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error('The selected file is not valid JSON.');
+      }
+      const res = await importLocalWorkspaceBackup(parsed);
+      await hydrateWorkspace();
+      return `Imported ${res.pagesImported} pages, ${res.schemasImported} schemas, ${res.entitiesImported} records, and ${res.snippetsImported} snippets.`;
+    },
+    [hydrateWorkspace]
+  );
 
   const handleRefreshTokenLog = useCallback(async () => {
     setTokenLogLoading(true);
@@ -2324,6 +2473,10 @@ export default function App() {
         onDeletePage={handleDeletePage}
         onMovePage={handleMovePage}
         expandPageRequest={sidebarExpandRequest}
+        activeSection={activeView}
+        schemaCount={schemas.length}
+        entityCount={entities.length}
+        onOpenDatabase={() => handleOpenDatabase()}
         onOpenImport={() => setImportModalOpen(true)}
         onOpenSettings={() => setSettingsModalOpen(true)}
         onLockWorkspace={handleLockWorkspace}
@@ -2391,23 +2544,30 @@ export default function App() {
               aria-label="Breadcrumb"
               className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 min-w-0 overflow-hidden"
             >
-              {breadcrumbs.map((crumb, idx) => {
-                const isLast = idx === breadcrumbs.length - 1;
-                return (
-                  <React.Fragment key={crumb.id}>
-                    {idx > 0 && <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />}
-                    <button
-                      type="button"
-                      onClick={() => navigateToPage(crumb.id)}
-                      className={`truncate max-w-[140px] sm:max-w-[200px] hover:text-slate-900 dark:hover:text-slate-100 transition-colors ${
-                        isLast ? 'font-medium text-slate-900 dark:text-slate-100' : ''
-                      }`}
-                    >
-                      {crumb.icon} {crumb.title}
-                    </button>
-                  </React.Fragment>
-                );
-              })}
+              {activeView === 'database' ? (
+                <div className="flex items-center gap-1.5 font-medium text-slate-900 dark:text-slate-100 truncate">
+                  <Database className="w-3.5 h-3.5 text-[var(--cx-accent)] shrink-0" />
+                  <span>Database / Schemas</span>
+                </div>
+              ) : (
+                breadcrumbs.map((crumb, idx) => {
+                  const isLast = idx === breadcrumbs.length - 1;
+                  return (
+                    <React.Fragment key={crumb.id}>
+                      {idx > 0 && <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />}
+                      <button
+                        type="button"
+                        onClick={() => navigateToPage(crumb.id)}
+                        className={`truncate max-w-[140px] sm:max-w-[200px] hover:text-slate-900 dark:hover:text-slate-100 transition-colors ${
+                          isLast ? 'font-medium text-slate-900 dark:text-slate-100' : ''
+                        }`}
+                      >
+                        {crumb.icon} {crumb.title}
+                      </button>
+                    </React.Fragment>
+                  );
+                })
+              )}
             </nav>
           </div>
 
@@ -2558,7 +2718,22 @@ export default function App() {
           onScroll={handleMainScroll}
           className="cx-main-scroll flex-1 overflow-y-auto px-3 sm:px-6 lg:px-10 py-6 sm:py-8"
         >
-          {activePage ? (
+          {activeView === 'database' ? (
+            <DatabaseView
+              schemas={schemas}
+              entities={entities}
+              initialSchemaId={databaseFocusSchemaId}
+              initialEditEntityId={databaseEditEntityId}
+              onSaveSchema={handleSaveEntitySchema}
+              onDeleteSchema={handleDeleteEntitySchema}
+              onSaveEntity={handleSaveEntity}
+              onDeleteEntity={handleDeleteEntity}
+              onQuickCreateEntity={handleOpenQuickCreateEntity}
+              onExportBackup={handleExportWorkspaceBackup}
+              onImportBackup={handleImportWorkspaceBackup}
+              onReturnToWiki={() => setActiveView('wiki')}
+            />
+          ) : activePage ? (
             <div className="max-w-4xl mx-auto pb-24">
               <article
                 style={pageStyleVars}
@@ -2725,55 +2900,64 @@ export default function App() {
                   </div>
                 </div>
 
-                <WikiEditor
+                <EntityEmbedProvider
                   key={activePage.id}
-                  ref={editorRef}
-                  page={activePage}
-                  allPages={pages}
-                  activeStyleSet={effectivePageStyleSet}
-                  editable={isEditing}
-                  collaborator={collaborator}
-                  useFullWikiContext={useFullWikiContext}
-                  pinnedContextPageIds={pinnedContextPageIds}
-                  onChangePinnedContextPageIds={handleChangePinnedContextPageIds}
-                  pinnedContextSnippetIds={pinnedContextSnippetIds}
-                  onChangePinnedContextSnippetIds={handleChangePinnedContextSnippetIds}
-                  pinnedContextExcerpts={pinnedContextExcerpts}
-                  onAddHighlightedContextExcerpt={handleAddHighlightedContextExcerpt}
-                  onRemovePinnedContextExcerpt={handleRemovePinnedContextExcerpt}
-                  onClearPinnedContextExcerpts={handleClearPinnedContextExcerpts}
-                  aiModel={
-                    (selectedAiModel && aiInfo?.availableModels?.some((m) => m.id === selectedAiModel)
-                      ? selectedAiModel
-                      : aiInfo?.model) || undefined
-                  }
-                  aiInfo={aiInfo}
-                  selectedAiModel={selectedAiModel}
-                  onChangeAiModel={handleChangeAiModel}
-                  onRefreshAiModels={handleRefreshAiModels}
-                  onTokenUsageUpdated={setTokenUsageSummary}
-                  onContentChange={handleContentChange}
-                  onNavigatePage={navigateToPage}
-                  onQuickCreateLinkedPage={async (title) => {
-                    const parentId =
-                      activePage.kind === 'collection' ? activePage.id : activePage.parentId;
-                    return handleCreatePage(parentId, 'page', {
-                      title,
-                      icon: '📄',
-                      contentHtml: `<p>Lore entry linked from <span data-wiki-link="true" data-page-id="${activePage.id}">${activePage.title}</span>.</p>`,
-                    });
-                  }}
-                  onSnapshotBeforeRewrite={handleSaveSnapshot}
-                  onOpenStyleManager={() => setStyleModalOpen(true)}
-                  onRequestEdit={enterEditMode}
-                  snippets={snippets}
-                  onSaveSnippet={handleSaveSnippet}
-                  onDeleteSnippet={handleDeleteSnippet}
-                  savedColors={savedColors}
-                  onSaveCustomColor={handleSaveCustomColor}
-                  onDeleteCustomColor={handleDeleteCustomColor}
-                  tts={tts}
-                />
+                  schemas={schemas}
+                  entities={entities}
+                  onInspectEntity={(entity) => setInspectedEntity(entity)}
+                  onQuickCreateEntity={handleOpenQuickCreateEntity}
+                  onEditEntityInDatabase={handleEditEntityInDatabase}
+                >
+                  <WikiEditor
+                    key={activePage.id}
+                    ref={editorRef}
+                    page={activePage}
+                    allPages={pages}
+                    activeStyleSet={effectivePageStyleSet}
+                    editable={isEditing}
+                    collaborator={collaborator}
+                    useFullWikiContext={useFullWikiContext}
+                    pinnedContextPageIds={pinnedContextPageIds}
+                    onChangePinnedContextPageIds={handleChangePinnedContextPageIds}
+                    pinnedContextSnippetIds={pinnedContextSnippetIds}
+                    onChangePinnedContextSnippetIds={handleChangePinnedContextSnippetIds}
+                    pinnedContextExcerpts={pinnedContextExcerpts}
+                    onAddHighlightedContextExcerpt={handleAddHighlightedContextExcerpt}
+                    onRemovePinnedContextExcerpt={handleRemovePinnedContextExcerpt}
+                    onClearPinnedContextExcerpts={handleClearPinnedContextExcerpts}
+                    aiModel={
+                      (selectedAiModel && aiInfo?.availableModels?.some((m) => m.id === selectedAiModel)
+                        ? selectedAiModel
+                        : aiInfo?.model) || undefined
+                    }
+                    aiInfo={aiInfo}
+                    selectedAiModel={selectedAiModel}
+                    onChangeAiModel={handleChangeAiModel}
+                    onRefreshAiModels={handleRefreshAiModels}
+                    onTokenUsageUpdated={setTokenUsageSummary}
+                    onContentChange={handleContentChange}
+                    onNavigatePage={navigateToPage}
+                    onQuickCreateLinkedPage={async (title) => {
+                      const parentId =
+                        activePage.kind === 'collection' ? activePage.id : activePage.parentId;
+                      return handleCreatePage(parentId, 'page', {
+                        title,
+                        icon: '📄',
+                        contentHtml: `<p>Lore entry linked from <span data-wiki-link="true" data-page-id="${activePage.id}">${activePage.title}</span>.</p>`,
+                      });
+                    }}
+                    onSnapshotBeforeRewrite={handleSaveSnapshot}
+                    onOpenStyleManager={() => setStyleModalOpen(true)}
+                    onRequestEdit={enterEditMode}
+                    snippets={snippets}
+                    onSaveSnippet={handleSaveSnippet}
+                    onDeleteSnippet={handleDeleteSnippet}
+                    savedColors={savedColors}
+                    onSaveCustomColor={handleSaveCustomColor}
+                    onDeleteCustomColor={handleDeleteCustomColor}
+                    tts={tts}
+                  />
+                </EntityEmbedProvider>
               </article>
             </div>
           ) : (
@@ -2878,6 +3062,8 @@ export default function App() {
         tts={tts}
         ttsCacheSummary={ttsCacheSummary}
         onOpenAudioHistory={handleOpenAudioHistory}
+        onExportWorkspaceBackup={handleExportWorkspaceBackup}
+        onImportWorkspaceBackup={handleImportWorkspaceBackup}
       />
 
       <StyleSetModal
@@ -2951,6 +3137,25 @@ export default function App() {
             setHistoryModalOpen(true);
           }
         }}
+      />
+
+      <EntityDetailModal
+        entity={inspectedEntity}
+        schemas={schemas}
+        entities={entities}
+        onClose={() => setInspectedEntity(null)}
+        onInspectEntity={(entity) => setInspectedEntity(entity)}
+        onEditInDatabase={handleEditEntityInDatabase}
+      />
+
+      <EntityQuickCreateModal
+        open={quickCreateState.open}
+        schema={findSchemaByRef(schemas, quickCreateState.schemaId) || schemas[0] || null}
+        allSchemas={schemas}
+        allEntities={entities}
+        onClose={() => setQuickCreateState({ open: false, schemaId: '' })}
+        onSaveEntity={handleSaveEntity}
+        onCreated={quickCreateState.onCreated}
       />
 
       <TtsPlayerBar

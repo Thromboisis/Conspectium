@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
+import { parseEntityEmbedAttributes } from './entitySchemaUtils';
 import { BLUEPRINT_LIMITS, type WikiPage, type WikiTreeNode } from '../types/wiki';
 
 marked.setOptions({
@@ -199,6 +200,13 @@ export function sanitizeWikiHtml(html: string): string {
       'data-media-align',
       'data-media-caption',
       'data-video-embed',
+      'data-entity-embed',
+      'data-entity-schema',
+      'data-entity-id',
+      'data-entity-view',
+      'data-entity-filter',
+      'data-entity-valor',
+      'data-entity-active-nodes',
       'colspan',
       'rowspan',
       'colwidth',
@@ -261,12 +269,77 @@ export function detectRequestedHeaderColor(instructionOrText: string): string {
   return '#1a73e8';
 }
 
+const ENTITY_EMBED_TAG_RE =
+  /<EntityEmbed\b([^>]*?)(?:\/>|>\s*<\/EntityEmbed>)/gi;
+
+function buildEntityEmbedHtmlNode(attrChunk: string): string {
+  const parsed = parseEntityEmbedAttributes(attrChunk);
+  const attrs: string[] = [
+    'data-entity-embed="true"',
+    `data-entity-schema="${escapeHtml(parsed.schema)}"`,
+    `data-entity-id="${escapeHtml(parsed.id)}"`,
+    `data-entity-view="${escapeHtml(parsed.view)}"`,
+  ];
+  if (parsed.filter) attrs.push(`data-entity-filter="${escapeHtml(parsed.filter)}"`);
+  if (parsed.valor) attrs.push(`data-entity-valor="${escapeHtml(parsed.valor)}"`);
+  if (parsed.activeNodes) {
+    attrs.push(`data-entity-active-nodes="${escapeHtml(parsed.activeNodes)}"`);
+  }
+  return `<div ${attrs.join(' ')}></div>`;
+}
+
+/**
+ * Extracts `<EntityEmbed ... />` tags outside fenced/inline code blocks before `marked.parse`
+ * so standard GFM tables, code blocks, and inline code remain completely intact.
+ */
+function extractEntityEmbedsOutsideCode(markdown: string): {
+  maskedMarkdown: string;
+  embedHtmlByToken: Map<string, string>;
+} {
+  const embedHtmlByToken = new Map<string, string>();
+  const codePlaceholders = new Map<string, string>();
+  let codeIdx = 0;
+  let embedIdx = 0;
+
+  // 1. Protect fenced code blocks (``` or ~~~)
+  let working = markdown.replace(
+    /(^|\n)([ \t]{0,3}(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*(?=\n|$))/g,
+    (_full, prefix: string, block: string) => {
+      const token = `@@CXCODEBLOCK${codeIdx++}@@`;
+      codePlaceholders.set(token, block);
+      return `${prefix}${token}`;
+    }
+  );
+
+  // 2. Protect inline code spans (`...`)
+  working = working.replace(/(`+)([^`\n]+?)\1/g, (full) => {
+    const token = `@@CXINLINECODE${codeIdx++}@@`;
+    codePlaceholders.set(token, full);
+    return token;
+  });
+
+  // 3. Extract <EntityEmbed ... /> tags outside code
+  working = working.replace(ENTITY_EMBED_TAG_RE, (_full, attrChunk: string) => {
+    const token = `CXENTITYEMBEDTOKEN${embedIdx++}END`;
+    embedHtmlByToken.set(token, buildEntityEmbedHtmlNode(attrChunk));
+    return `\n\n${token}\n\n`;
+  });
+
+  // 4. Restore code spans and fenced code blocks before marked.parse
+  for (const [token, original] of codePlaceholders.entries()) {
+    working = working.split(token).join(original);
+  }
+
+  return { maskedMarkdown: working, embedHtmlByToken };
+}
+
 export function markdownToRichHtml(
   markdown: string,
   pages: WikiPage[],
   headerBgColor = '#1a73e8'
 ): string {
-  const rawHtml = marked.parse(markdown, { async: false }) as string;
+  const { maskedMarkdown, embedHtmlByToken } = extractEntityEmbedsOutsideCode(markdown);
+  const rawHtml = marked.parse(maskedMarkdown, { async: false }) as string;
 
   // Replace [[Page Title]] references with interactive TipTap wiki-link spans if matching an existing page
   const pageByTitleLower = new Map<string, WikiPage>();
@@ -282,6 +355,14 @@ export function markdownToRichHtml(
     }
     return `<strong>${escapeHtml(cleanTitle)}</strong>`;
   });
+
+  // Restore extracted <EntityEmbed /> placeholders as clean block <div> nodes
+  for (const [token, embedHtml] of embedHtmlByToken.entries()) {
+    enhanced = enhanced
+      .replace(new RegExp(`<p>\\s*${token}\\s*</p>`, 'g'), embedHtml)
+      .split(token)
+      .join(embedHtml);
+  }
 
   // Wrap table headers with styled royal-blue (or requested) background attributes for TipTap
   enhanced = enhanced.replace(/<th(\s[^>]*)?>/gi, (_tag, attrs = '') => {
@@ -337,8 +418,9 @@ export function looksLikeMarkdown(
   // 7. Markdown links / images ([text](url) or ![alt](url))
   if (/!?\[[^\]\n]+\]\((?:https?:\/\/|\/|#|mailto:)[^)\s]+\)/.test(normalized)) return true;
 
-  // 8. Wiki page links ([[Page Title]])
+  // 8. Wiki page links ([[Page Title]]) or inline <EntityEmbed ... /> tags
   if (/\[\[[^\]\n]+\]\]/.test(normalized)) return true;
+  if (/<EntityEmbed\b[^>]*(?:\/>|><\/EntityEmbed>)/i.test(normalized)) return true;
 
   // 9. Inline formatting (**bold**, __bold__, ~~strike~~, `code`, *italic*)
   if (/(\*\*|___?)(?=\S)[^\n]*?\S\1/.test(normalized)) return true;

@@ -6,6 +6,8 @@ import * as decoding from 'lib0/decoding';
 import type {
   AiTokenUsageSummary,
   CustomThemeDefinition,
+  EntityRecord,
+  EntitySchema,
   ThemeId,
   TtsCacheSummary,
   WikiPage,
@@ -69,6 +71,8 @@ export type WorkspaceSocketEvent =
   | { type: 'pages:deleted'; ids: string[] }
   | { type: 'styles:updated'; profile: WorkspaceProfile }
   | { type: 'snippets:updated'; snippets: WikiSnippet[] }
+  | { type: 'schemas:updated'; schemas: EntitySchema[] }
+  | { type: 'entities:updated'; entities: EntityRecord[] }
   | { type: 'saved-colors:updated'; savedColors: string[] }
   | { type: 'token-usage:updated'; summary: AiTokenUsageSummary }
   | { type: 'tts-cache:updated'; summary: TtsCacheSummary }

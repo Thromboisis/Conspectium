@@ -6,6 +6,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  Database,
   FilePlus2,
   FileUp,
   FolderPlus,
@@ -99,6 +100,10 @@ interface SidebarProps {
   onDeletePage: (pageId: string) => void;
   onMovePage: (draggedId: string, targetId: string, position: 'before' | 'inside' | 'after') => void;
   expandPageRequest?: { ids: string[]; nonce: number } | null;
+  activeSection?: 'wiki' | 'database';
+  schemaCount?: number;
+  entityCount?: number;
+  onOpenDatabase?: () => void;
   onOpenImport: () => void;
   onOpenSettings: () => void;
   onLockWorkspace: () => void;
@@ -124,6 +129,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeletePage,
   onMovePage,
   expandPageRequest,
+  activeSection = 'wiki',
+  schemaCount = 0,
+  entityCount = 0,
+  onOpenDatabase,
   onOpenImport,
   onOpenSettings,
   onLockWorkspace,
@@ -490,6 +499,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           )}
         </div>
+
+        {onOpenDatabase && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenDatabase();
+              onCloseMobile();
+            }}
+            className={`mt-2 w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors border ${
+              activeSection === 'database'
+                ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/12 text-[var(--cx-accent)]'
+                : 'cx-border cx-canvas cx-heading hover:border-[var(--cx-accent)]/60'
+            }`}
+            title="Open structured schemas, form editor, and entity database"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Database className="w-3.5 h-3.5 shrink-0 text-[var(--cx-accent)]" />
+              <span className="truncate">Database / Schemas</span>
+            </span>
+            <span className="text-[11px] font-mono tabular-nums cx-muted shrink-0">
+              {schemaCount} · {entityCount}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Tree or Search Results */}

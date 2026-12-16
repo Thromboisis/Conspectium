@@ -46,22 +46,28 @@ import {
   deleteAiChatSession,
   deleteAiInlineHistoryEntry,
   deleteAiTokenUsageEntry,
+  deleteEntity,
+  deleteEntitySchema,
   deletePages,
   deleteServerColor,
   deleteServerCustomTheme,
   deleteSnippet,
   deployExampleProject,
   duplicatePageTree,
+  exportWorkspaceBackup,
   getActiveDataDir,
   getAiTokenUsageSummary,
   getPage,
   getServerCustomThemes,
   getServerDefaultTheme,
   getServerSavedColors,
+  importWorkspaceBackup,
   isDataDirLockedByEnv,
   isValidMediaFilename,
   listAiChatSessions,
   listAiInlineHistory,
+  listEntities,
+  listEntitySchemas,
   listRevisions,
   listSnippets,
   loadWorkspace,
@@ -72,6 +78,8 @@ import {
   reorderPages,
   resolveMediaFilePath,
   saveAiChatSession,
+  saveEntity,
+  saveEntitySchema,
   saveMediaFile,
   saveServerColor,
   saveServerCustomTheme,
@@ -381,6 +389,8 @@ export async function startCodexiaServer(
       res.json({
         ...data,
         snippets: data.hasActiveProject ? listSnippets() : [],
+        schemas: data.hasActiveProject ? listEntitySchemas() : [],
+        entities: data.hasActiveProject ? listEntities() : [],
         tokenUsage: data.hasActiveProject ? getAiTokenUsageSummary() : undefined,
         ttsCache,
         projectKey: getProjectKey(getActiveDataDir()),
@@ -483,6 +493,120 @@ export async function startCodexiaServer(
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to delete snippet.',
+      });
+    }
+  });
+
+  // Structured Entity Schemas & Records
+  app.get('/api/schemas', requireAppAuth, (_req, res) => {
+    try {
+      res.json({ schemas: listEntitySchemas() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to load entity schemas.',
+      });
+    }
+  });
+
+  app.post('/api/schemas', requireAppAuth, (req, res) => {
+    try {
+      const result = saveEntitySchema(req.body);
+      collabServer.broadcastWorkspaceEvent({ type: 'schemas:updated', schemas: result.schemas });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to save schema.',
+      });
+    }
+  });
+
+  app.delete('/api/schemas/:schemaId', requireAppAuth, (req, res) => {
+    try {
+      const result = deleteEntitySchema(req.params.schemaId);
+      collabServer.broadcastWorkspaceEvent({ type: 'schemas:updated', schemas: result.schemas });
+      collabServer.broadcastWorkspaceEvent({ type: 'entities:updated', entities: result.entities });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete schema.',
+      });
+    }
+  });
+
+  app.get('/api/entities', requireAppAuth, (_req, res) => {
+    try {
+      res.json({ entities: listEntities() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to load entities.',
+      });
+    }
+  });
+
+  app.post('/api/entities', requireAppAuth, (req, res) => {
+    try {
+      const body = req.body as {
+        id?: string;
+        schemaId?: string;
+        name?: string;
+        data?: Record<string, unknown>;
+      };
+      const result = saveEntity({
+        id: body.id,
+        schemaId: String(body.schemaId || ''),
+        name: String(body.name || ''),
+        data: body.data || {},
+      });
+      collabServer.broadcastWorkspaceEvent({ type: 'entities:updated', entities: result.entities });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to save entity.',
+      });
+    }
+  });
+
+  app.delete('/api/entities/:entityId', requireAppAuth, (req, res) => {
+    try {
+      const entities = deleteEntity(req.params.entityId);
+      collabServer.broadcastWorkspaceEvent({ type: 'entities:updated', entities });
+      res.json({ ok: true, entities });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete entity.',
+      });
+    }
+  });
+
+  // Full Workspace JSON Backup Export & Import (includes pages, snippets, schemas, entities)
+  app.get('/api/workspace/backup', requireAppAuth, (_req, res) => {
+    try {
+      const backup = exportWorkspaceBackup();
+      res.json(backup);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to export workspace backup.',
+      });
+    }
+  });
+
+  app.post('/api/workspace/backup/import', requireAppAuth, (req, res) => {
+    try {
+      const body = req.body as { backup?: unknown; mode?: 'merge' | 'replace' };
+      const mode = body.mode === 'replace' ? 'replace' : 'merge';
+      const payload = body.backup !== undefined ? body.backup : body;
+      const result = importWorkspaceBackup(payload, mode);
+      collabServer.broadcastWorkspaceEvent({ type: 'schemas:updated', schemas: result.schemas });
+      collabServer.broadcastWorkspaceEvent({ type: 'entities:updated', entities: result.entities });
+      collabServer.broadcastWorkspaceEvent({ type: 'snippets:updated', snippets: result.snippets });
+      collabServer.broadcastWorkspaceEvent({
+        type: 'project:switched',
+        projectKey: getProjectKey(getActiveDataDir()),
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to import workspace backup.',
       });
     }
   });

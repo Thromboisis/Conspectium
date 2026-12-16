@@ -53,6 +53,8 @@ export type WorkspaceBroadcastEvent =
   | { type: 'pages:deleted'; ids: string[] }
   | { type: 'styles:updated'; profile: unknown }
   | { type: 'snippets:updated'; snippets: unknown[] }
+  | { type: 'schemas:updated'; schemas: unknown[] }
+  | { type: 'entities:updated'; entities: unknown[] }
   | { type: 'saved-colors:updated'; savedColors: string[] }
   | { type: 'token-usage:updated'; summary: unknown }
   | { type: 'tts-cache:updated'; summary: unknown }

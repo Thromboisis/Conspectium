@@ -41,6 +41,7 @@ import {
   Columns3,
   Copy,
   Cpu,
+  Database,
   FileAudio,
   Film,
   Heading1,
@@ -95,6 +96,7 @@ import {
   applyTableHeaderColor,
   CalloutExtension,
   distributeTableColumnsEvenly,
+  EntityEmbedExtension,
   FontFamilyExtension,
   FontSizeExtension,
   getActiveTableCellColor,
@@ -117,6 +119,8 @@ import {
 import { MediaInsertModal, type MediaInsertPayload } from './MediaInsertModal';
 import { SnippetModal, type SnippetDraft } from './SnippetModal';
 import { CustomColorSaveRow, SavedColorSwatches } from '../SavedColorControls';
+import { useEntityEmbedContext } from '../../lib/entityEmbedContext';
+import { MAX_VALOR_PER_PAGE } from '../../lib/entitySchemaUtils';
 import {
   deleteAiInlineHistoryEntryRemote,
   fetchAiHistory,
@@ -408,6 +412,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   ref
 ) {
   const availableAiModels = aiInfo?.availableModels || [];
+  const { pageValorEntries, pageValorTotal } = useEntityEmbedContext();
   const validSelectedAiModel =
     selectedAiModel && availableAiModels.some((m) => m.id === selectedAiModel)
       ? selectedAiModel
@@ -610,6 +615,19 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         icon: <Sparkles className="w-4 h-4 text-[var(--cx-accent)]" />,
         run: (ed) => openInlineAskRef.current(ed),
       },
+      {
+        id: 'embed',
+        label: 'Insert Entity Embed',
+        description: 'Embed a structured Foci, Aspect, Loadout, or custom schema record',
+        keywords: 'embed entity foci aspect loadout schema database record table drawer pill',
+        icon: <Database className="w-4 h-4 text-[var(--cx-accent)]" />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .setEntityEmbed({ schema: 'foci', id: '', view: 'drawer' })
+            .run(),
+      },
       ...snippets.map((snippet) => ({
         id: `snippet:${snippet.id}`,
         label: snippet.name,
@@ -778,6 +796,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       WikiImageExtension,
       WikiVideoExtension,
       WikiLinkExtension,
+      EntityEmbedExtension,
       Placeholder.configure({
         placeholder: 'Write lore here… Type "/" for Ask AI & blocks, or "[[" to link any wiki page.',
       }),
@@ -2625,6 +2644,23 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
           >
             <Link2 className="w-3.5 h-3.5" />
             <span>Link Page</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              editor
+                .chain()
+                .focus()
+                .setEntityEmbed({ schema: 'foci', id: '', view: 'drawer' })
+                .run()
+            }
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium text-[var(--cx-accent)] hover:bg-[var(--cx-accent)]/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Insert Structured Entity Embed (or type /embed on a new line)"
+          >
+            <Database className="w-3.5 h-3.5" />
+            <span>Insert Entity</span>
           </button>
 
           {/* Snippets Dropdown (Save from selection + insert saved snippets at cursor) */}
@@ -4505,6 +4541,34 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             >
               <X className="w-3.5 h-3.5" />
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Live Page-Wide Valor Summary Bar (shown when embedded Foci/Loadouts track Valor) */}
+      {pageValorEntries.length > 0 && (
+        <div
+          className={`mb-4 rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+            pageValorTotal > MAX_VALOR_PER_PAGE
+              ? 'border-red-500/45 bg-red-500/8 text-red-600 dark:text-red-400'
+              : 'cx-border cx-surface cx-heading'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Database className="w-3.5 h-3.5 text-[var(--cx-accent)] shrink-0" />
+            <span className="font-semibold">Page Valor Total</span>
+            <span className="cx-muted font-mono tabular-nums text-[11px]">
+              · {pageValorEntries.length}{' '}
+              {pageValorEntries.length === 1 ? 'embedded Foci' : 'embedded Foci'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 font-mono tabular-nums">
+            <span className="font-semibold">
+              {pageValorTotal.toLocaleString()} / {MAX_VALOR_PER_PAGE.toLocaleString()} VP
+            </span>
+            {pageValorTotal > MAX_VALOR_PER_PAGE && (
+              <span className="text-[11px] font-semibold">Over cap</span>
+            )}
           </div>
         </div>
       )}

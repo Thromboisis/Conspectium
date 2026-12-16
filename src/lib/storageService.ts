@@ -2,6 +2,8 @@ import { extractLinkedPageIds, extractPlainText, sanitizeWikiHtml } from './wiki
 import type {
   ActiveAiConfigInfo,
   AiTokenUsageSummary,
+  EntityRecord,
+  EntitySchema,
   PageKind,
   PageRevision,
   PageStyleSet,
@@ -9,6 +11,7 @@ import type {
   TtsCacheSummary,
   WikiPage,
   WikiSnippet,
+  WorkspaceBackupPayload,
   WorkspaceProfile,
 } from '../types/wiki';
 
@@ -84,6 +87,8 @@ export interface LoadedWorkspacePayload {
   profile: WorkspaceProfile | null;
   pages: WikiPage[];
   snippets?: WikiSnippet[];
+  schemas?: EntitySchema[];
+  entities?: EntityRecord[];
   tokenUsage?: AiTokenUsageSummary;
   ttsCache?: TtsCacheSummary;
   ai: ActiveAiConfigInfo;
@@ -246,6 +251,71 @@ export async function deleteLocalSnippet(snippetId: string): Promise<WikiSnippet
     { method: 'DELETE' }
   );
   return res.snippets;
+}
+
+export async function saveLocalEntitySchema(
+  schema: Omit<EntitySchema, 'createdAt' | 'updatedAt'> & {
+    createdAt?: number;
+    updatedAt?: number;
+  }
+): Promise<{ schema: EntitySchema; schemas: EntitySchema[] }> {
+  return apiRequest<{ schema: EntitySchema; schemas: EntitySchema[] }>('/api/schemas', {
+    method: 'POST',
+    body: JSON.stringify(schema),
+  });
+}
+
+export async function deleteLocalEntitySchema(
+  schemaId: string
+): Promise<{ schemas: EntitySchema[]; entities: EntityRecord[] }> {
+  return apiRequest<{ ok: boolean; schemas: EntitySchema[]; entities: EntityRecord[] }>(
+    `/api/schemas/${encodeURIComponent(schemaId)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export async function saveLocalEntity(params: {
+  id?: string;
+  schemaId: string;
+  name: string;
+  data: Record<string, unknown>;
+}): Promise<{ entity: EntityRecord; entities: EntityRecord[] }> {
+  return apiRequest<{ entity: EntityRecord; entities: EntityRecord[] }>('/api/entities', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function deleteLocalEntity(entityId: string): Promise<EntityRecord[]> {
+  const res = await apiRequest<{ ok: boolean; entities: EntityRecord[] }>(
+    `/api/entities/${encodeURIComponent(entityId)}`,
+    { method: 'DELETE' }
+  );
+  return res.entities;
+}
+
+export async function exportLocalWorkspaceBackup(): Promise<WorkspaceBackupPayload> {
+  return apiRequest<WorkspaceBackupPayload>('/api/workspace/backup', { method: 'GET' });
+}
+
+export async function importLocalWorkspaceBackup(
+  backup: unknown,
+  mode: 'merge' | 'replace' = 'merge'
+): Promise<{
+  ok: boolean;
+  pagesImported: number;
+  snippetsImported: number;
+  schemasImported: number;
+  entitiesImported: number;
+  pages: WikiPage[];
+  snippets: WikiSnippet[];
+  schemas: EntitySchema[];
+  entities: EntityRecord[];
+}> {
+  return apiRequest('/api/workspace/backup/import', {
+    method: 'POST',
+    body: JSON.stringify({ backup, mode }),
+  });
 }
 
 export async function saveLocalSavedColor(color: string): Promise<string[]> {

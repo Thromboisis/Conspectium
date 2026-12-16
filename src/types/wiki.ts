@@ -349,6 +349,62 @@ export interface WikiSnippet {
   updatedAt: number;
 }
 
+export type EntityFieldType =
+  | 'text'
+  | 'textarea'
+  | 'number'
+  | 'select'
+  | 'relation'
+  | 'grid';
+
+export interface EntitySchemaField {
+  key: string;
+  label: string;
+  helpText: string;
+  type: EntityFieldType;
+  options?: string[];
+  targetSchema?: string;
+  multiSelect?: boolean;
+  maxItems?: number;
+  columns?: string[];
+  min?: number;
+  max?: number;
+}
+
+export interface EntitySchema {
+  id: string;
+  name: string;
+  icon: string;
+  description: string;
+  fields: EntitySchemaField[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type EntityGridRow = Record<string, string | number>;
+
+export interface EntityRecord {
+  id: string;
+  schemaId: string;
+  name: string;
+  data: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type EntityEmbedView = 'pill' | 'drawer' | 'table';
+
+export interface WorkspaceBackupPayload {
+  version: number;
+  exportedAt: number;
+  workspaceName: string;
+  profile: WorkspaceProfile | null;
+  pages: WikiPage[];
+  snippets: WikiSnippet[];
+  schemas: EntitySchema[];
+  entities: EntityRecord[];
+}
+
 export interface WikiTreeNode {
   page: WikiPage;
   children: WikiTreeNode[];

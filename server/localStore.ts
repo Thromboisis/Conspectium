@@ -3,6 +3,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { estimateAiTokenCost } from '../src/lib/aiPricing';
+import {
+  buildStarterEntitySchemas,
+  sanitizeEntityRecord,
+  sanitizeEntitySchema,
+  slugifyIdentifier,
+} from '../src/lib/entitySchemaUtils';
 import { buildStarterPages } from '../src/lib/seedData';
 import { sanitizePageStyleSet } from '../src/lib/pageStyleUtils';
 import { sanitizeCustomTheme } from '../src/lib/themeUtils';
@@ -19,12 +25,15 @@ import {
   type AiTokenUsageSummary,
   type ChatMessage,
   type CustomThemeDefinition,
+  type EntityRecord,
+  type EntitySchema,
   type PageKind,
   type PageRevision,
   type PageStyleSet,
   type ThemeId,
   type WikiPage,
   type WikiSnippet,
+  type WorkspaceBackupPayload,
   type WorkspaceProfile,
 } from '../src/types/wiki';
 
@@ -665,6 +674,16 @@ export function setProjectFolder(params: {
     const nextSnippetsFile = getSnippetsFile(nextDir);
     if (fs.existsSync(prevSnippetsFile) && !fs.existsSync(nextSnippetsFile)) {
       fs.copyFileSync(prevSnippetsFile, nextSnippetsFile);
+    }
+    const prevSchemasFile = getEntitySchemasFile(prevDir);
+    const nextSchemasFile = getEntitySchemasFile(nextDir);
+    if (fs.existsSync(prevSchemasFile) && !fs.existsSync(nextSchemasFile)) {
+      fs.copyFileSync(prevSchemasFile, nextSchemasFile);
+    }
+    const prevEntitiesFile = getEntitiesFile(prevDir);
+    const nextEntitiesFile = getEntitiesFile(nextDir);
+    if (fs.existsSync(prevEntitiesFile) && !fs.existsSync(nextEntitiesFile)) {
+      fs.copyFileSync(prevEntitiesFile, nextEntitiesFile);
     }
   }
 
@@ -2113,6 +2132,392 @@ export function deleteSnippet(snippetId: string): WikiSnippet[] {
   writeJsonAtomic(getSnippetsFile(dataDir), next);
   return next;
 }
+
+// ============================================================================
+// Structured Entity Schemas & Records (<dataDir>/schemas.json, entities.json)
+// ============================================================================
+
+const MAX_ENTITY_SCHEMAS = 100;
+const MAX_ENTITY_RECORDS = 5000;
+
+function getEntitySchemasFile(dataDir: string): string {
+  return path.join(dataDir, 'schemas.json');
+}
+
+function getEntitiesFile(dataDir: string): string {
+  return path.join(dataDir, 'entities.json');
+}
+
+function readEntitySchemasFromDir(dataDir: string): EntitySchema[] {
+  const file = getEntitySchemasFile(dataDir);
+  if (!fs.existsSync(file)) {
+    const starter = buildStarterEntitySchemas();
+    try {
+      writeJsonAtomic(file, starter);
+    } catch {
+      // Ignore write error if read-only; return in-memory starter schemas
+    }
+    return starter;
+  }
+
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(raw)) {
+      return buildStarterEntitySchemas();
+    }
+    const list: EntitySchema[] = [];
+    const seen = new Set<string>();
+    for (const item of raw.slice(0, MAX_ENTITY_SCHEMAS)) {
+      const clean = sanitizeEntitySchema(item);
+      if (clean && !seen.has(clean.id)) {
+        seen.add(clean.id);
+        list.push(clean);
+      }
+    }
+    return list;
+  } catch {
+    return buildStarterEntitySchemas();
+  }
+}
+
+function readEntitiesFromDir(dataDir: string): EntityRecord[] {
+  const file = getEntitiesFile(dataDir);
+  if (!fs.existsSync(file)) return [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(raw)) return [];
+    const list: EntityRecord[] = [];
+    const seen = new Set<string>();
+    for (const item of raw.slice(0, MAX_ENTITY_RECORDS)) {
+      const clean = sanitizeEntityRecord(item);
+      if (clean && !seen.has(clean.id)) {
+        seen.add(clean.id);
+        list.push(clean);
+      }
+    }
+    return list.sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+export function listEntitySchemas(): EntitySchema[] {
+  const dataDir = getActiveDataDir();
+  if (!dataDir) return [];
+  return readEntitySchemasFromDir(dataDir);
+}
+
+export function saveEntitySchema(input: unknown): {
+  schema: EntitySchema;
+  schemas: EntitySchema[];
+} {
+  const dataDir = requireActiveDataDir();
+  ensureFolderInitialized(dataDir);
+
+  const current = readEntitySchemasFromDir(dataDir);
+  const now = Date.now();
+  const parsed = sanitizeEntitySchema(input, now);
+  if (!parsed) {
+    throw new Error('Schema requires a valid name.');
+  }
+
+  const existingIdx = current.findIndex((s) => s.id === parsed.id);
+  let saved: EntitySchema;
+  let next: EntitySchema[];
+
+  if (existingIdx >= 0) {
+    const existing = current[existingIdx];
+    saved = {
+      ...parsed,
+      createdAt: existing.createdAt,
+      updatedAt: now,
+    };
+    next = [...current];
+    next[existingIdx] = saved;
+  } else {
+    if (current.length >= MAX_ENTITY_SCHEMAS) {
+      throw new Error(`Maximum of ${MAX_ENTITY_SCHEMAS} custom schemas reached.`);
+    }
+    let uniqueId = parsed.id;
+    let suffix = 2;
+    while (current.some((s) => s.id === uniqueId)) {
+      uniqueId = `${parsed.id}-${suffix++}`;
+    }
+    saved = {
+      ...parsed,
+      id: uniqueId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    next = [...current, saved];
+  }
+
+  writeJsonAtomic(getEntitySchemasFile(dataDir), next);
+  return { schema: saved, schemas: next };
+}
+
+export function deleteEntitySchema(schemaId: string): {
+  schemas: EntitySchema[];
+  entities: EntityRecord[];
+} {
+  const targetId = String(schemaId || '').trim();
+  if (!isValidId(targetId)) {
+    throw new Error('Invalid schema ID.');
+  }
+  const dataDir = requireActiveDataDir();
+  const currentSchemas = readEntitySchemasFromDir(dataDir);
+  const nextSchemas = currentSchemas.filter((s) => s.id !== targetId);
+  writeJsonAtomic(getEntitySchemasFile(dataDir), nextSchemas);
+
+  const currentEntities = readEntitiesFromDir(dataDir);
+  const nextEntities = currentEntities.filter((e) => e.schemaId !== targetId);
+  if (nextEntities.length !== currentEntities.length) {
+    writeJsonAtomic(getEntitiesFile(dataDir), nextEntities);
+  }
+  return { schemas: nextSchemas, entities: nextEntities };
+}
+
+export function listEntities(): EntityRecord[] {
+  const dataDir = getActiveDataDir();
+  if (!dataDir) return [];
+  return readEntitiesFromDir(dataDir);
+}
+
+export function saveEntity(input: {
+  id?: string;
+  schemaId: string;
+  name: string;
+  data?: Record<string, unknown>;
+}): { entity: EntityRecord; entities: EntityRecord[] } {
+  const dataDir = requireActiveDataDir();
+  ensureFolderInitialized(dataDir);
+
+  const schemaId = String(input.schemaId || '').trim();
+  if (!isValidId(schemaId)) {
+    throw new Error('Valid schemaId is required.');
+  }
+  const name = String(input.name || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  if (!name) {
+    throw new Error('Entity name is required.');
+  }
+
+  const current = readEntitiesFromDir(dataDir);
+  const now = Date.now();
+  const requestedId = typeof input.id === 'string' && isValidId(input.id.trim()) ? input.id.trim() : '';
+  const existingIdx = requestedId ? current.findIndex((e) => e.id === requestedId) : -1;
+
+  const generatedId =
+    requestedId ||
+    `${slugifyIdentifier(schemaId, 'ent').slice(0, 18)}_${slugifyIdentifier(name, 'item').slice(0, 24)}_${crypto
+      .randomBytes(3)
+      .toString('hex')}`;
+
+  const sanitized = sanitizeEntityRecord(
+    {
+      id: existingIdx >= 0 ? current[existingIdx].id : generatedId,
+      schemaId,
+      name,
+      data: input.data || {},
+      createdAt: existingIdx >= 0 ? current[existingIdx].createdAt : now,
+      updatedAt: now,
+    },
+    now
+  );
+
+  if (!sanitized) {
+    throw new Error('Invalid entity payload.');
+  }
+
+  let next: EntityRecord[];
+  if (existingIdx >= 0) {
+    next = [...current];
+    next[existingIdx] = sanitized;
+  } else {
+    if (current.length >= MAX_ENTITY_RECORDS) {
+      throw new Error(`Maximum of ${MAX_ENTITY_RECORDS} entities reached.`);
+    }
+    next = [...current, sanitized];
+  }
+
+  next.sort((a, b) => a.name.localeCompare(b.name));
+  writeJsonAtomic(getEntitiesFile(dataDir), next);
+  return { entity: sanitized, entities: next };
+}
+
+export function deleteEntity(entityId: string): EntityRecord[] {
+  const targetId = String(entityId || '').trim();
+  if (!isValidId(targetId)) {
+    throw new Error('Invalid entity ID.');
+  }
+  const dataDir = requireActiveDataDir();
+  const current = readEntitiesFromDir(dataDir);
+  const next = current.filter((e) => e.id !== targetId);
+  writeJsonAtomic(getEntitiesFile(dataDir), next);
+  return next;
+}
+
+// ============================================================================
+// Workspace JSON Export / Import Backup (Pages + Snippets + Schemas + Entities)
+// ============================================================================
+
+export function exportWorkspaceBackup(): WorkspaceBackupPayload {
+  const loaded = loadWorkspace();
+  if (!loaded.hasActiveProject) {
+    throw new Error('No active project folder to export.');
+  }
+  return {
+    version: 2,
+    exportedAt: Date.now(),
+    workspaceName: loaded.profile.workspaceName || 'Conspectium Workspace',
+    profile: loaded.profile,
+    pages: loaded.pages,
+    snippets: listSnippets(),
+    schemas: listEntitySchemas(),
+    entities: listEntities(),
+  };
+}
+
+export function importWorkspaceBackup(
+  payload: unknown,
+  mode: 'merge' | 'replace' = 'merge'
+): {
+  pagesImported: number;
+  snippetsImported: number;
+  schemasImported: number;
+  entitiesImported: number;
+  pages: WikiPage[];
+  snippets: WikiSnippet[];
+  schemas: EntitySchema[];
+  entities: EntityRecord[];
+} {
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Backup file must be a valid JSON object.');
+  }
+  const dataDir = requireActiveDataDir();
+  ensureFolderInitialized(dataDir);
+  const raw = payload as Partial<WorkspaceBackupPayload>;
+  const now = Date.now();
+
+  let schemasImported = 0;
+  let entitiesImported = 0;
+  let snippetsImported = 0;
+  let pagesImported = 0;
+
+  // 1. Schemas
+  if (Array.isArray(raw.schemas)) {
+    const existing = mode === 'replace' ? [] : readEntitySchemasFromDir(dataDir);
+    const byId = new Map<string, EntitySchema>(existing.map((s) => [s.id, s]));
+    for (const item of raw.schemas.slice(0, MAX_ENTITY_SCHEMAS)) {
+      const clean = sanitizeEntitySchema(item, now);
+      if (!clean) continue;
+      byId.set(clean.id, clean);
+      schemasImported++;
+    }
+    const merged = Array.from(byId.values()).slice(0, MAX_ENTITY_SCHEMAS);
+    writeJsonAtomic(getEntitySchemasFile(dataDir), merged);
+  }
+
+  // 2. Entities
+  if (Array.isArray(raw.entities)) {
+    const existing = mode === 'replace' ? [] : readEntitiesFromDir(dataDir);
+    const byId = new Map<string, EntityRecord>(existing.map((e) => [e.id, e]));
+    for (const item of raw.entities.slice(0, MAX_ENTITY_RECORDS)) {
+      const clean = sanitizeEntityRecord(item, now);
+      if (!clean) continue;
+      byId.set(clean.id, clean);
+      entitiesImported++;
+    }
+    const merged = Array.from(byId.values())
+      .slice(0, MAX_ENTITY_RECORDS)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    writeJsonAtomic(getEntitiesFile(dataDir), merged);
+  }
+
+  // 3. Snippets
+  if (Array.isArray(raw.snippets)) {
+    const existing = mode === 'replace' ? [] : readSnippetsFromDir(dataDir);
+    const byId = new Map<string, WikiSnippet>(existing.map((s) => [s.id, s]));
+    for (const item of raw.snippets.slice(0, MAX_SNIPPETS)) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Partial<WikiSnippet>;
+      if (typeof obj.id !== 'string' || !isValidId(obj.id)) continue;
+      if (typeof obj.name !== 'string' || !obj.name.trim()) continue;
+      if (typeof obj.contentHtml !== 'string' || !obj.contentHtml.trim()) continue;
+      byId.set(obj.id, {
+        id: obj.id,
+        name: obj.name.trim().slice(0, 80),
+        description:
+          typeof obj.description === 'string' && obj.description.trim()
+            ? obj.description.trim().slice(0, 160)
+            : undefined,
+        contentHtml: obj.contentHtml.slice(0, 100000),
+        plainText: typeof obj.plainText === 'string' ? obj.plainText.slice(0, 2000) : '',
+        createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : now,
+        updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : now,
+      });
+      snippetsImported++;
+    }
+    writeJsonAtomic(
+      getSnippetsFile(dataDir),
+      Array.from(byId.values()).slice(0, MAX_SNIPPETS)
+    );
+  }
+
+  // 4. Pages
+  if (Array.isArray(raw.pages) && raw.pages.length > 0) {
+    const pagesDir = getPagesDir(dataDir);
+    if (mode === 'replace') {
+      for (const file of fs.readdirSync(pagesDir)) {
+        if (file.endsWith('.json') && !file.startsWith('.')) {
+          fs.unlinkSync(path.join(pagesDir, file));
+        }
+      }
+    }
+    for (const item of raw.pages.slice(0, 2000)) {
+      if (!item || typeof item !== 'object') continue;
+      const p = item as Partial<WikiPage>;
+      if (typeof p.id !== 'string' || !isValidId(p.id)) continue;
+      const cleanPage: WikiPage = {
+        id: p.id,
+        ownerId: typeof p.ownerId === 'string' && p.ownerId ? p.ownerId.slice(0, 64) : 'local',
+        title: String(p.title || 'Untitled Page').trim().slice(0, 200) || 'Untitled Page',
+        icon: typeof p.icon === 'string' && p.icon.trim() ? p.icon.trim().slice(0, 16) : '📄',
+        kind: p.kind === 'collection' ? 'collection' : 'page',
+        parentId: typeof p.parentId === 'string' && isValidId(p.parentId) ? p.parentId : '',
+        order: typeof p.order === 'number' && Number.isFinite(p.order) ? p.order : 0,
+        contentHtml: typeof p.contentHtml === 'string' ? p.contentHtml.slice(0, 500000) : '<p></p>',
+        plainText: typeof p.plainText === 'string' ? p.plainText.slice(0, 200000) : '',
+        linkedPageIds: Array.isArray(p.linkedPageIds)
+          ? p.linkedPageIds.filter((id): id is string => typeof id === 'string' && isValidId(id)).slice(0, 200)
+          : [],
+        ...(typeof p.styleSetId === 'string' && p.styleSetId.trim()
+          ? { styleSetId: p.styleSetId.trim().slice(0, 64) }
+          : {}),
+        createdAt: typeof p.createdAt === 'number' ? p.createdAt : now,
+        updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : now,
+      };
+      const filePath = assertSafePathInside(pagesDir, path.join(pagesDir, `${cleanPage.id}.json`));
+      writeJsonAtomic(filePath, cleanPage);
+      pagesImported++;
+    }
+  }
+
+  const loaded = loadWorkspace();
+  return {
+    pagesImported,
+    snippetsImported,
+    schemasImported,
+    entitiesImported,
+    pages: loaded.hasActiveProject ? loaded.pages : [],
+    snippets: listSnippets(),
+    schemas: listEntitySchemas(),
+    entities: listEntities(),
+  };
+}
+
 
 
 

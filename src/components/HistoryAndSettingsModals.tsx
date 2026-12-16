@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   Clock,
+  Database,
   Download,
   FileAudio,
   GripHorizontal,
@@ -17,6 +18,7 @@ import {
   Smartphone,
   Square,
   Trash2,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
@@ -454,6 +456,8 @@ interface SettingsModalProps {
   tts?: UseWikiTtsReturn;
   ttsCacheSummary?: TtsCacheSummary | null;
   onOpenAudioHistory?: () => void;
+  onExportWorkspaceBackup?: () => Promise<void>;
+  onImportWorkspaceBackup?: (file: File) => Promise<string>;
 }
 
 const DensityMiniPreview: React.FC<{ mode: UiDensity }> = ({ mode }) => {
@@ -554,7 +558,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   tts,
   ttsCacheSummary,
   onOpenAudioHistory,
+  onExportWorkspaceBackup,
+  onImportWorkspaceBackup,
 }) => {
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const backupFileRef = useRef<HTMLInputElement | null>(null);
   // Personal Custom Theme builder state
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingLocalId, setEditingLocalId] = useState<string | undefined>(undefined);
@@ -1575,7 +1585,95 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </section>
           )}
 
-          {/* 4. Progressive Web App Installation */}
+          {/* 4. Full Workspace Backup (Pages, Schemas, Entities, Snippets) */}
+          {(onExportWorkspaceBackup || onImportWorkspaceBackup) && (
+            <section className="pt-5 border-t cx-border space-y-2.5">
+              <div className="text-xs font-semibold cx-heading flex items-center gap-1.5">
+                <Database className="w-4 h-4 text-[var(--cx-accent)]" />
+                <span>Workspace JSON Backup</span>
+              </div>
+              <div className="p-3.5 rounded-xl border cx-border cx-surface space-y-2.5">
+                <p className="text-[11px] cx-muted leading-relaxed">
+                  Export or restore a complete JSON backup including all wiki pages, custom entity
+                  schemas, structured records, snippets, and style sets.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onExportWorkspaceBackup && (
+                    <button
+                      type="button"
+                      disabled={backupBusy}
+                      onClick={async () => {
+                        setBackupBusy(true);
+                        setBackupError(null);
+                        setBackupNotice(null);
+                        try {
+                          await onExportWorkspaceBackup();
+                          setBackupNotice('Workspace JSON backup downloaded.');
+                        } catch (err) {
+                          setBackupError(
+                            err instanceof Error ? err.message : 'Failed to export backup.'
+                          );
+                        } finally {
+                          setBackupBusy(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border cx-border cx-canvas cx-heading text-xs font-semibold hover:border-[var(--cx-accent)] disabled:opacity-50 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export JSON Backup</span>
+                    </button>
+                  )}
+                  {onImportWorkspaceBackup && (
+                    <>
+                      <input
+                        ref={backupFileRef}
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          setBackupBusy(true);
+                          setBackupError(null);
+                          setBackupNotice(null);
+                          try {
+                            const msg = await onImportWorkspaceBackup(file);
+                            setBackupNotice(msg);
+                          } catch (err) {
+                            setBackupError(
+                              err instanceof Error ? err.message : 'Failed to import JSON backup.'
+                            );
+                          } finally {
+                            setBackupBusy(false);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={backupBusy}
+                        onClick={() => backupFileRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border cx-border cx-canvas cx-heading text-xs font-semibold hover:border-[var(--cx-accent)] disabled:opacity-50 transition-colors"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Import JSON Backup</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+                {backupNotice && (
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                    {backupNotice}
+                  </p>
+                )}
+                {backupError && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400">{backupError}</p>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* 5. Progressive Web App Installation */}
           <section className="pt-5 border-t cx-border space-y-2.5">
             <div className="text-xs font-semibold cx-heading flex items-center gap-1.5">
               <Smartphone className="w-4 h-4 text-[var(--cx-accent)]" />
