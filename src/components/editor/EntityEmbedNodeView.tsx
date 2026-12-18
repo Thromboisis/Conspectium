@@ -49,6 +49,511 @@ function getDeviationColumnClass(rawVal: string): string | null {
   return DEVIATION_COLUMN_STYLES[key] || null;
 }
 
+const MAX_NESTED_ENTITY_DEPTH = 4;
+
+interface CollapseSignal {
+  version: number;
+  expanded: boolean;
+}
+
+interface EmbeddedEntityFieldsProps {
+  entity: EntityRecord;
+  schema: EntitySchema | undefined;
+  schemas: EntitySchema[];
+  entityById: Map<string, EntityRecord>;
+  depth: number;
+  ancestryIds: Set<string>;
+  isEditable: boolean;
+  activeNodesSet?: Set<string>;
+  onToggleDeviationNode?: (nodeName: string, rows: EntityGridRow[], columns: string[]) => void;
+  onInspectEntity: (entity: EntityRecord) => void;
+  onEditEntityInDatabase: (entity: EntityRecord) => void;
+  collapseSignal: CollapseSignal;
+}
+
+interface NestedEntitySectionProps {
+  entityId: string;
+  entity: EntityRecord | undefined;
+  schemas: EntitySchema[];
+  entityById: Map<string, EntityRecord>;
+  depth: number;
+  ancestryIds: Set<string>;
+  isEditable: boolean;
+  onInspectEntity: (entity: EntityRecord) => void;
+  onEditEntityInDatabase: (entity: EntityRecord) => void;
+  collapseSignal: CollapseSignal;
+}
+
+const NestedEntitySection: React.FC<NestedEntitySectionProps> = ({
+  entityId,
+  entity,
+  schemas,
+  entityById,
+  depth,
+  ancestryIds,
+  isEditable,
+  onInspectEntity,
+  onEditEntityInDatabase,
+  collapseSignal,
+}) => {
+  const [isOpen, setIsOpen] = useState(() =>
+    collapseSignal.version > 0 ? collapseSignal.expanded : true
+  );
+
+  useEffect(() => {
+    if (collapseSignal.version > 0) {
+      setIsOpen(collapseSignal.expanded);
+    }
+  }, [collapseSignal.version, collapseSignal.expanded]);
+
+  if (!entity) {
+    return (
+      <div className="px-3 py-2 text-xs cx-muted flex items-center justify-between gap-2">
+        <span>Missing linked record ({entityId})</span>
+      </div>
+    );
+  }
+
+  const relSchema = findSchemaByRef(schemas, entity.schemaId);
+  const relTag = getEntityPrimaryTag(entity, relSchema);
+  const isCycle = ancestryIds.has(entity.id);
+  const reachedMaxDepth = depth >= MAX_NESTED_ENTITY_DEPTH;
+
+  if (isCycle || reachedMaxDepth) {
+    return (
+      <div className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="shrink-0">{relSchema?.icon || '📦'}</span>
+          <span className="font-semibold cx-heading truncate">{entity.name}</span>
+          <span className="text-[11px] cx-muted truncate">
+            {relSchema?.name || entity.schemaId}
+            {relTag ? ` · ${relTag}` : ''}
+            {isCycle ? ' · Already shown above' : ''}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => onInspectEntity(entity)}
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--cx-link)] hover:underline whitespace-nowrap shrink-0"
+        >
+          <span>View</span>
+          <ExternalLink className="w-3 h-3" />
+        </button>
+      </div>
+    );
+  }
+
+  const nextAncestry = new Set(ancestryIds);
+  nextAncestry.add(entity.id);
+
+  return (
+    <div className="min-w-0">
+      <div className="flex items-center justify-between gap-2 cx-surface hover:bg-black/[0.025] dark:hover:bg-white/[0.025] transition-colors">
+        <button
+          type="button"
+          onClick={() => setIsOpen((prev) => !prev)}
+          aria-expanded={isOpen}
+          title={isOpen ? `Minimize ${entity.name}` : `Expand ${entity.name}`}
+          className="flex-1 min-w-0 px-3 py-2 flex items-center gap-2 text-left"
+        >
+          <span className="cx-muted shrink-0">
+            {isOpen ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+          </span>
+          <span className="text-sm leading-none shrink-0">{relSchema?.icon || '📦'}</span>
+          <span className="font-semibold text-xs cx-heading truncate">{entity.name}</span>
+          <span className="text-[11px] cx-muted truncate">
+            {relSchema?.name || entity.schemaId}
+            {relTag ? ` · ${relTag}` : ''}
+          </span>
+        </button>
+
+        <div className="flex items-center gap-1 pr-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onInspectEntity(entity)}
+            className="p-1 rounded cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+            title={`Open ${entity.name} in full view`}
+            aria-label={`Open ${entity.name} in full view`}
+          >
+            <ExternalLink className="w-3 h-3" />
+          </button>
+          {isEditable && (
+            <button
+              type="button"
+              onClick={() => onEditEntityInDatabase(entity)}
+              className="p-1 rounded cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              title={`Edit ${entity.name} in Database`}
+              aria-label={`Edit ${entity.name} in Database`}
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {isOpen && (
+        <div className="pl-3.5 sm:pl-4 pr-3 py-3 border-t cx-border cx-canvas">
+          <div className="pl-3 border-l cx-border">
+            <EmbeddedEntityFields
+              entity={entity}
+              schema={relSchema}
+              schemas={schemas}
+              entityById={entityById}
+              depth={depth + 1}
+              ancestryIds={nextAncestry}
+              isEditable={isEditable}
+              onInspectEntity={onInspectEntity}
+              onEditEntityInDatabase={onEditEntityInDatabase}
+              collapseSignal={collapseSignal}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface NestedEntityGroupProps {
+  label: string;
+  maxItems?: number;
+  ids: string[];
+  schemas: EntitySchema[];
+  entityById: Map<string, EntityRecord>;
+  depth: number;
+  ancestryIds: Set<string>;
+  isEditable: boolean;
+  onInspectEntity: (entity: EntityRecord) => void;
+  onEditEntityInDatabase: (entity: EntityRecord) => void;
+  parentCollapseSignal: CollapseSignal;
+}
+
+const NestedEntityGroup: React.FC<NestedEntityGroupProps> = ({
+  label,
+  maxItems,
+  ids,
+  schemas,
+  entityById,
+  depth,
+  ancestryIds,
+  isEditable,
+  onInspectEntity,
+  onEditEntityInDatabase,
+  parentCollapseSignal,
+}) => {
+  const [groupSignal, setGroupSignal] = useState<CollapseSignal>(parentCollapseSignal);
+  const [groupExpanded, setGroupExpanded] = useState(() =>
+    parentCollapseSignal.version > 0 ? parentCollapseSignal.expanded : true
+  );
+
+  useEffect(() => {
+    if (parentCollapseSignal.version > 0) {
+      setGroupSignal(parentCollapseSignal);
+      setGroupExpanded(parentCollapseSignal.expanded);
+    }
+  }, [parentCollapseSignal.version, parentCollapseSignal.expanded]);
+
+  const handleToggleGroup = () => {
+    const nextExpanded = !groupExpanded;
+    setGroupExpanded(nextExpanded);
+    setGroupSignal((prev) => ({ version: prev.version + 1, expanded: nextExpanded }));
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-semibold cx-heading">{label}</span>
+          <span className="text-[11px] font-mono tabular-nums cx-muted">
+            {maxItems ? `${ids.length} / ${maxItems}` : `${ids.length} linked`}
+          </span>
+        </div>
+        {ids.length > 0 && (
+          <button
+            type="button"
+            onClick={handleToggleGroup}
+            className="text-[11px] font-medium cx-muted hover:text-[var(--cx-heading)] transition-colors whitespace-nowrap shrink-0"
+          >
+            {groupExpanded ? 'Minimize all' : 'Expand all'}
+          </button>
+        )}
+      </div>
+
+      {ids.length === 0 ? (
+        <p className="text-xs cx-muted italic">None selected.</p>
+      ) : (
+        <div className="rounded-lg border cx-border overflow-hidden divide-y divide-[var(--cx-border)]">
+          {ids.map((rid, idx) => (
+            <NestedEntitySection
+              key={`${rid}-${idx}`}
+              entityId={rid}
+              entity={entityById.get(rid)}
+              schemas={schemas}
+              entityById={entityById}
+              depth={depth}
+              ancestryIds={ancestryIds}
+              isEditable={isEditable}
+              onInspectEntity={onInspectEntity}
+              onEditEntityInDatabase={onEditEntityInDatabase}
+              collapseSignal={groupSignal}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const EmbeddedEntityFields: React.FC<EmbeddedEntityFieldsProps> = ({
+  entity,
+  schema,
+  schemas,
+  entityById,
+  depth,
+  ancestryIds,
+  isEditable,
+  activeNodesSet,
+  onToggleDeviationNode,
+  onInspectEntity,
+  onEditEntityInDatabase,
+  collapseSignal,
+}) => {
+  if (!schema) {
+    return (
+      <p className="text-xs cx-muted">
+        Schema definition for “{entity.schemaId}” is unavailable.
+      </p>
+    );
+  }
+
+  const scalarFields = schema.fields.filter(
+    (f) => f.type === 'text' || f.type === 'select' || f.type === 'number'
+  );
+  const richFields = schema.fields.filter(
+    (f) => f.type === 'textarea' || f.type === 'relation' || f.type === 'grid'
+  );
+  const canToggleDeviations = depth === 0 && isEditable && Boolean(onToggleDeviationNode);
+  const showDeviationCheckCol =
+    depth === 0 && (canToggleDeviations || (activeNodesSet && activeNodesSet.size > 0));
+
+  return (
+    <div className={depth === 0 ? 'space-y-4' : 'space-y-3'}>
+      {/* Scalar metadata fields */}
+      {scalarFields.length > 0 &&
+        (depth === 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {scalarFields.map((field) => {
+              const raw = entity.data?.[field.key];
+              const valStr =
+                raw !== undefined && raw !== null && String(raw).trim() !== ''
+                  ? String(raw)
+                  : '—';
+              return (
+                <div
+                  key={field.key}
+                  className="rounded-lg border cx-border cx-surface px-3 py-2"
+                >
+                  <div className="text-[11px] cx-muted font-medium">{field.label}</div>
+                  <div
+                    className={`text-xs font-semibold cx-heading mt-0.5 ${
+                      field.type === 'number' ? 'font-mono tabular-nums' : ''
+                    }`}
+                  >
+                    {valStr}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2 pb-2 border-b cx-border">
+            {scalarFields.map((field) => {
+              const raw = entity.data?.[field.key];
+              const valStr =
+                raw !== undefined && raw !== null && String(raw).trim() !== ''
+                  ? String(raw)
+                  : '—';
+              return (
+                <div key={field.key} className="min-w-0">
+                  <dt className="text-[11px] cx-muted font-medium">{field.label}</dt>
+                  <dd
+                    className={`text-xs font-semibold cx-heading mt-0.5 break-words ${
+                      field.type === 'number' ? 'font-mono tabular-nums' : ''
+                    }`}
+                  >
+                    {valStr}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        ))}
+
+      {/* Textarea, Relation (rendered inline recursively), and Grid fields */}
+      {richFields.map((field) => {
+        const raw = entity.data?.[field.key];
+
+        if (field.type === 'textarea') {
+          const text = typeof raw === 'string' ? raw.trim() : '';
+          if (!text) return null;
+          return (
+            <div key={field.key} className="space-y-1">
+              <div className="text-xs font-semibold cx-heading">{field.label}</div>
+              <p className="text-xs leading-relaxed whitespace-pre-wrap opacity-90">{text}</p>
+            </div>
+          );
+        }
+
+        if (field.type === 'relation') {
+          const ids = Array.isArray(raw)
+            ? (raw as string[])
+            : typeof raw === 'string' && raw
+              ? [raw]
+              : [];
+          return (
+            <NestedEntityGroup
+              key={field.key}
+              label={field.label}
+              maxItems={field.maxItems}
+              ids={ids}
+              schemas={schemas}
+              entityById={entityById}
+              depth={depth}
+              ancestryIds={ancestryIds}
+              isEditable={isEditable}
+              onInspectEntity={onInspectEntity}
+              onEditEntityInDatabase={onEditEntityInDatabase}
+              parentCollapseSignal={collapseSignal}
+            />
+          );
+        }
+
+        if (field.type === 'grid') {
+          const rows = Array.isArray(raw) ? (raw as EntityGridRow[]) : [];
+          const columns = field.columns || [];
+          const specs = columns.map(parseGridColumnSpec);
+          const nameSpec =
+            specs.find(
+              (s) =>
+                s.label.toLowerCase().includes('name') || s.label.toLowerCase().includes('node')
+            ) ||
+            specs[1] ||
+            specs[0];
+
+          return (
+            <div key={field.key} className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold cx-heading">{field.label}</span>
+                {canToggleDeviations && rows.length > 0 && (
+                  <span className="text-[11px] cx-muted">
+                    Click any row to toggle unlocked nodes for this page
+                  </span>
+                )}
+              </div>
+              {rows.length === 0 ? (
+                <p className="text-xs cx-muted italic">No rows added yet.</p>
+              ) : (
+                <div className="rounded-lg border cx-border overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="cx-surface border-b cx-border">
+                        {showDeviationCheckCol && (
+                          <th className="px-2.5 py-2 w-8 text-center font-semibold cx-muted">✓</th>
+                        )}
+                        {specs.map((spec) => (
+                          <th
+                            key={spec.rawHeader}
+                            className={`px-3 py-2 font-semibold cx-heading whitespace-nowrap ${
+                              spec.isNumeric ? 'text-right' : 'text-left'
+                            }`}
+                          >
+                            {spec.label}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--cx-border)]">
+                      {rows.map((row, rowIdx) => {
+                        const nodeLabel =
+                          (nameSpec ? getGridRowCellValue(row, nameSpec).trim() : '') ||
+                          `node-${rowIdx + 1}`;
+                        const isUnlocked =
+                          depth === 0 && activeNodesSet
+                            ? activeNodesSet.has(nodeLabel.toLowerCase())
+                            : false;
+                        return (
+                          <tr
+                            key={rowIdx}
+                            onClick={() => {
+                              if (canToggleDeviations && onToggleDeviationNode) {
+                                onToggleDeviationNode(nodeLabel, rows, columns);
+                              }
+                            }}
+                            className={`transition-colors ${
+                              canToggleDeviations ? 'cursor-pointer' : ''
+                            } ${
+                              isUnlocked
+                                ? 'bg-[var(--cx-accent)]/12'
+                                : 'hover:bg-black/[0.025] dark:hover:bg-white/[0.025]'
+                            }`}
+                          >
+                            {showDeviationCheckCol && (
+                              <td className="px-2.5 py-2 text-center align-top">
+                                <span
+                                  className={`inline-flex items-center justify-center w-4 h-4 rounded border transition-colors ${
+                                    isUnlocked
+                                      ? 'bg-[var(--cx-accent)] border-[var(--cx-accent)] text-white'
+                                      : 'cx-border cx-canvas'
+                                  }`}
+                                >
+                                  {isUnlocked && <Check className="w-3 h-3" />}
+                                </span>
+                              </td>
+                            )}
+                            {specs.map((spec) => {
+                              const cellText = getGridRowCellValue(row, spec);
+                              const colStyle = getDeviationColumnClass(cellText);
+                              return (
+                                <td
+                                  key={spec.rawHeader}
+                                  className={`px-3 py-2 align-top ${
+                                    spec.isNumeric
+                                      ? 'text-right font-mono tabular-nums font-semibold cx-heading whitespace-nowrap'
+                                      : 'cx-heading'
+                                  }`}
+                                >
+                                  {colStyle ? (
+                                    <span
+                                      className={`inline-block px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap ${colStyle}`}
+                                    >
+                                      {cellText}
+                                    </span>
+                                  ) : (
+                                    cellText || '—'
+                                  )}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        return null;
+      })}
+    </div>
+  );
+};
+
 export const EntityEmbedNodeView: React.FC<NodeViewProps> = ({
   node,
   editor,
@@ -75,7 +580,12 @@ export const EntityEmbedNodeView: React.FC<NodeViewProps> = ({
   const activeNodesAttr = String(node.attrs.activeNodes || '').trim();
   const isEditable = editor.isEditable;
 
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
+  const [nestedCollapseSignal, setNestedCollapseSignal] = useState<CollapseSignal>({
+    version: 0,
+    expanded: true,
+  });
+  const [nestedAllExpanded, setNestedAllExpanded] = useState(true);
   const [selectorOpen, setSelectorOpen] = useState(false);
   const [overridesOpen, setOverridesOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -618,6 +1128,7 @@ export const EntityEmbedNodeView: React.FC<NodeViewProps> = ({
                       });
                       setSelectorOpen(false);
                       setSearchQuery('');
+                      setExpanded(true);
                     }}
                     className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
                       isSelected
@@ -859,6 +1370,14 @@ export const EntityEmbedNodeView: React.FC<NodeViewProps> = ({
     const activeNodesSet = new Set(
       parseActiveNodesProp(activeNodesAttr).map((n) => n.toLowerCase())
     );
+    const hasNestedRelations = Boolean(
+      resolvedSchema?.fields.some((f) => {
+        if (f.type !== 'relation') return false;
+        const raw = entity.data?.[f.key];
+        return Array.isArray(raw) ? raw.length > 0 : Boolean(raw);
+      })
+    );
+    const rootAncestry = new Set<string>([entity.id]);
 
     return (
       <div
@@ -866,303 +1385,111 @@ export const EntityEmbedNodeView: React.FC<NodeViewProps> = ({
         onMouseDown={(e) => e.stopPropagation()}
         className="rounded-xl border cx-border cx-canvas overflow-hidden"
       >
-        {/* Accordion Header */}
-        <button
-          type="button"
-          onClick={() => setExpanded((prev) => !prev)}
-          aria-expanded={expanded}
-          className="w-full px-4 py-3 cx-surface hover:bg-black/[0.03] dark:hover:bg-white/[0.03] transition-colors flex items-center justify-between gap-3 text-left"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="cx-muted shrink-0">
-              {expanded ? (
-                <ChevronDown className="w-4 h-4" />
-              ) : (
-                <ChevronRight className="w-4 h-4" />
-              )}
-            </span>
-            <span className="text-lg leading-none shrink-0">
-              {resolvedSchema?.icon || '📦'}
-            </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="font-display font-semibold text-sm cx-heading truncate">
-                  {entity.name}
-                </span>
-                <span className="text-xs cx-muted">
-                  {resolvedSchema?.name || entity.schemaId}
-                  {primaryTag ? ` · ${primaryTag}` : ''}
-                </span>
+        {/* Accordion Header (Expanded by default, click to minimize) */}
+        <div className="cx-surface hover:bg-black/[0.025] dark:hover:bg-white/[0.025] transition-colors flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            aria-expanded={expanded}
+            title={expanded ? `Minimize ${entity.name}` : `Expand ${entity.name}`}
+            className="flex-1 min-w-0 px-4 py-3 flex items-center justify-between gap-3 text-left"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="cx-muted shrink-0">
+                {expanded ? (
+                  <ChevronDown className="w-4 h-4" />
+                ) : (
+                  <ChevronRight className="w-4 h-4" />
+                )}
+              </span>
+              <span className="text-lg leading-none shrink-0">
+                {resolvedSchema?.icon || '📦'}
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-display font-semibold text-sm cx-heading truncate">
+                    {entity.name}
+                  </span>
+                  <span className="text-xs cx-muted">
+                    {resolvedSchema?.name || entity.schemaId}
+                    {primaryTag ? ` · ${primaryTag}` : ''}
+                  </span>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            {valorSummary && (
-              <div className="text-right font-mono tabular-nums text-xs">
-                <span
-                  className={`font-semibold ${
-                    valorSummary.effectiveValor > MAX_VALOR_PER_FOCI
-                      ? 'text-red-500'
-                      : valorSummary.effectiveValor > 0
-                        ? 'text-[var(--cx-accent)]'
-                        : 'cx-muted'
-                  }`}
-                >
-                  {valorSummary.effectiveValor} / {MAX_VALOR_PER_FOCI} VP
-                </span>
-                {valorSummary.totalNodes > 0 && (
-                  <span className="hidden sm:inline text-[11px] cx-muted ml-1.5">
-                    ({valorSummary.unlockedCount}/{valorSummary.totalNodes} nodes)
+            <div className="flex items-center gap-2.5 shrink-0">
+              {valorSummary && (
+                <div className="text-right font-mono tabular-nums text-xs">
+                  <span
+                    className={`font-semibold ${
+                      valorSummary.effectiveValor > MAX_VALOR_PER_FOCI
+                        ? 'text-red-500'
+                        : valorSummary.effectiveValor > 0
+                          ? 'text-[var(--cx-accent)]'
+                          : 'cx-muted'
+                    }`}
+                  >
+                    {valorSummary.effectiveValor} / {MAX_VALOR_PER_FOCI} VP
                   </span>
-                )}
-              </div>
-            )}
-            {pageValorTotal > 0 && valorSummary && (
-              <span
-                className="hidden md:inline text-[11px] font-mono tabular-nums cx-muted border-l cx-border pl-2"
-                title="Combined Valor across all Foci embeds on this page"
-              >
-                Page: {pageValorTotal.toLocaleString()} / {MAX_VALOR_PER_PAGE.toLocaleString()}
-              </span>
-            )}
-          </div>
-        </button>
+                  {valorSummary.totalNodes > 0 && (
+                    <span className="hidden sm:inline text-[11px] cx-muted ml-1.5">
+                      ({valorSummary.unlockedCount}/{valorSummary.totalNodes} nodes)
+                    </span>
+                  )}
+                </div>
+              )}
+              {pageValorTotal > 0 && valorSummary && (
+                <span
+                  className="hidden md:inline text-[11px] font-mono tabular-nums cx-muted border-l cx-border pl-2"
+                  title="Combined Valor across all Foci embeds on this page"
+                >
+                  Page: {pageValorTotal.toLocaleString()} / {MAX_VALOR_PER_PAGE.toLocaleString()}
+                </span>
+              )}
+            </div>
+          </button>
+
+          {expanded && hasNestedRelations && (
+            <button
+              type="button"
+              onClick={() => {
+                const next = !nestedAllExpanded;
+                setNestedAllExpanded(next);
+                setNestedCollapseSignal((prev) => ({
+                  version: prev.version + 1,
+                  expanded: next,
+                }));
+              }}
+              className="mr-3 px-2 py-1 rounded-md text-[11px] font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+              title={
+                nestedAllExpanded
+                  ? 'Minimize all nested schemas inside this embed'
+                  : 'Expand all nested schemas inside this embed'
+              }
+            >
+              {nestedAllExpanded ? 'Minimize nested' : 'Expand nested'}
+            </button>
+          )}
+        </div>
 
         {/* Expanded Body */}
         {expanded && (
-          <div className="p-4 border-t cx-border space-y-4">
-            {!resolvedSchema ? (
-              <p className="text-xs cx-muted">
-                Schema definition for “{entity.schemaId}” is unavailable.
-              </p>
-            ) : (
-              <>
-                {/* Compact scalar fields in a 2-col metadata grid */}
-                {(() => {
-                  const scalarFields = resolvedSchema.fields.filter(
-                    (f) => f.type === 'text' || f.type === 'select' || f.type === 'number'
-                  );
-                  if (scalarFields.length === 0) return null;
-                  return (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                      {scalarFields.map((field) => {
-                        const raw = entity.data?.[field.key];
-                        const valStr =
-                          raw !== undefined && raw !== null && String(raw).trim() !== ''
-                            ? String(raw)
-                            : '—';
-                        return (
-                          <div
-                            key={field.key}
-                            className="rounded-lg border cx-border cx-surface px-3 py-2"
-                          >
-                            <div className="text-[11px] cx-muted font-medium">{field.label}</div>
-                            <div
-                              className={`text-xs font-semibold cx-heading mt-0.5 ${
-                                field.type === 'number' ? 'font-mono tabular-nums' : ''
-                              }`}
-                            >
-                              {valStr}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })()}
-
-                {/* Textarea, Relation, and Grid fields */}
-                {resolvedSchema.fields
-                  .filter(
-                    (f) =>
-                      f.type === 'textarea' || f.type === 'relation' || f.type === 'grid'
-                  )
-                  .map((field) => {
-                    const raw = entity.data?.[field.key];
-
-                    if (field.type === 'textarea') {
-                      const text = typeof raw === 'string' ? raw.trim() : '';
-                      if (!text) return null;
-                      return (
-                        <div key={field.key} className="space-y-1">
-                          <div className="text-xs font-semibold cx-heading">{field.label}</div>
-                          <p className="text-xs leading-relaxed whitespace-pre-wrap opacity-90">
-                            {text}
-                          </p>
-                        </div>
-                      );
-                    }
-
-                    if (field.type === 'relation') {
-                      const ids = Array.isArray(raw)
-                        ? (raw as string[])
-                        : typeof raw === 'string' && raw
-                          ? [raw]
-                          : [];
-                      return (
-                        <div key={field.key} className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold cx-heading">{field.label}</span>
-                            <span className="text-[11px] font-mono tabular-nums cx-muted">
-                              {field.maxItems ? `${ids.length} / ${field.maxItems}` : `${ids.length} linked`}
-                            </span>
-                          </div>
-                          {ids.length === 0 ? (
-                            <p className="text-xs cx-muted italic">None selected.</p>
-                          ) : (
-                            <div className="flex flex-wrap gap-1.5">
-                              {ids.map((rid) => {
-                                const rel = entityById.get(rid);
-                                const relSchema = rel
-                                  ? findSchemaByRef(schemas, rel.schemaId)
-                                  : undefined;
-                                const relTag = rel ? getEntityPrimaryTag(rel, relSchema) : '';
-                                return (
-                                  <button
-                                    key={rid}
-                                    type="button"
-                                    disabled={!rel}
-                                    onClick={() => rel && onInspectEntity(rel)}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border cx-border cx-surface hover:border-[var(--cx-accent)] text-xs transition-colors disabled:opacity-50"
-                                  >
-                                    <span>{relSchema?.icon || '📦'}</span>
-                                    <span className="font-medium cx-heading">
-                                      {rel ? rel.name : rid}
-                                    </span>
-                                    {relTag && (
-                                      <span className="text-[11px] cx-muted">· {relTag}</span>
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    }
-
-                    if (field.type === 'grid') {
-                      const rows = Array.isArray(raw) ? (raw as EntityGridRow[]) : [];
-                      const columns = field.columns || [];
-                      const specs = columns.map(parseGridColumnSpec);
-                      const nameSpec =
-                        specs.find(
-                          (s) =>
-                            s.label.toLowerCase().includes('name') ||
-                            s.label.toLowerCase().includes('node')
-                        ) ||
-                        specs[1] ||
-                        specs[0];
-
-                      return (
-                        <div key={field.key} className="space-y-1.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-xs font-semibold cx-heading">{field.label}</span>
-                            {isEditable && rows.length > 0 && (
-                              <span className="text-[11px] cx-muted">
-                                Click any row to toggle unlocked nodes for this page
-                              </span>
-                            )}
-                          </div>
-                          {rows.length === 0 ? (
-                            <p className="text-xs cx-muted italic">No rows added yet.</p>
-                          ) : (
-                            <div className="rounded-lg border cx-border overflow-x-auto">
-                              <table className="w-full text-left border-collapse text-xs">
-                                <thead>
-                                  <tr className="cx-surface border-b cx-border">
-                                    {(isEditable || activeNodesSet.size > 0) && (
-                                      <th className="px-2.5 py-2 w-8 text-center font-semibold cx-muted">
-                                        ✓
-                                      </th>
-                                    )}
-                                    {specs.map((spec) => (
-                                      <th
-                                        key={spec.rawHeader}
-                                        className={`px-3 py-2 font-semibold cx-heading whitespace-nowrap ${
-                                          spec.isNumeric ? 'text-right' : 'text-left'
-                                        }`}
-                                      >
-                                        {spec.label}
-                                      </th>
-                                    ))}
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-[var(--cx-border)]">
-                                  {rows.map((row, rowIdx) => {
-                                    const nodeLabel =
-                                      (nameSpec ? getGridRowCellValue(row, nameSpec).trim() : '') ||
-                                      `node-${rowIdx + 1}`;
-                                    const isUnlocked = activeNodesSet.has(nodeLabel.toLowerCase());
-                                    return (
-                                      <tr
-                                        key={rowIdx}
-                                        onClick={() => {
-                                          if (isEditable) {
-                                            handleToggleDeviationNode(nodeLabel, rows, columns);
-                                          }
-                                        }}
-                                        className={`transition-colors ${
-                                          isEditable ? 'cursor-pointer' : ''
-                                        } ${
-                                          isUnlocked
-                                            ? 'bg-[var(--cx-accent)]/12'
-                                            : 'hover:bg-black/[0.025] dark:hover:bg-white/[0.025]'
-                                        }`}
-                                      >
-                                        {(isEditable || activeNodesSet.size > 0) && (
-                                          <td className="px-2.5 py-2 text-center align-top">
-                                            <span
-                                              className={`inline-flex items-center justify-center w-4 h-4 rounded border transition-colors ${
-                                                isUnlocked
-                                                  ? 'bg-[var(--cx-accent)] border-[var(--cx-accent)] text-white'
-                                                  : 'cx-border cx-canvas'
-                                              }`}
-                                            >
-                                              {isUnlocked && <Check className="w-3 h-3" />}
-                                            </span>
-                                          </td>
-                                        )}
-                                        {specs.map((spec) => {
-                                          const cellText = getGridRowCellValue(row, spec);
-                                          const colStyle = getDeviationColumnClass(cellText);
-                                          return (
-                                            <td
-                                              key={spec.rawHeader}
-                                              className={`px-3 py-2 align-top ${
-                                                spec.isNumeric
-                                                  ? 'text-right font-mono tabular-nums font-semibold cx-heading whitespace-nowrap'
-                                                  : 'cx-heading'
-                                              }`}
-                                            >
-                                              {colStyle ? (
-                                                <span
-                                                  className={`inline-block px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap ${colStyle}`}
-                                                >
-                                                  {cellText}
-                                                </span>
-                                              ) : (
-                                                cellText || '—'
-                                              )}
-                                            </td>
-                                          );
-                                        })}
-                                      </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    }
-
-                    return null;
-                  })}
-              </>
-            )}
+          <div className="p-4 border-t cx-border">
+            <EmbeddedEntityFields
+              entity={entity}
+              schema={resolvedSchema}
+              schemas={schemas}
+              entityById={entityById}
+              depth={0}
+              ancestryIds={rootAncestry}
+              isEditable={isEditable}
+              activeNodesSet={activeNodesSet}
+              onToggleDeviationNode={handleToggleDeviationNode}
+              onInspectEntity={onInspectEntity}
+              onEditEntityInDatabase={onEditEntityInDatabase}
+              collapseSignal={nestedCollapseSignal}
+            />
           </div>
         )}
       </div>
